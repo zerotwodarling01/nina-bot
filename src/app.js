@@ -6,7 +6,7 @@ import { connectDatabase } from './database.js';
 import { useTursoAuthState } from './auth-state.js';
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
-const port = Number(process.env.PORT || 3000);
+const port = Number(process.env.HTTP_PORT || 3000);
 
 let socket;
 let reconnectTimer;
