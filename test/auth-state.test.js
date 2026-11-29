@@ -239,6 +239,7 @@ test('rolls back failed key batches and keeps the queue usable', async () => {
 
   assert.equal(db.rollbackCount, 1);
   assert.equal(db.commitCount, 0);
+  assert.equal(db.activeTransactions, 0);
 
   await store.saveCreds();
   await store.flushPendingWrites();
@@ -282,4 +283,18 @@ test('shared auth-state loader retries after a failed initial load', async () =>
   await assert.rejects(load(), /temporary database failure/);
   assert.equal(await load(), sharedStore);
   assert.equal(loads, 2);
+});
+
+
+test('empty key updates do not open a Turso transaction', async () => {
+  const db = new FakeDatabase();
+  const store = await createStore(db);
+
+  await store.state.keys.set({
+    session: {},
+    'lid-mapping': undefined
+  });
+
+  assert.equal(db.transactionCount, 0);
+  assert.equal(store.pendingWrites, 0);
 });
