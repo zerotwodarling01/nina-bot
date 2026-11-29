@@ -203,8 +203,8 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    const phoneNumber = String(data.phoneNumber || '').replace(/\\D/g, '');
-    if (!/^\\d{8,15}$/.test(phoneNumber)) {
+    const phoneNumber = String(data.phoneNumber || '').replace(/\D/g, '');
+    if (!/^\d{8,15}$/.test(phoneNumber)) {
       sendJson(res, 400, { error: 'Número inválido. Use apenas dígitos, com DDI e DDD.' });
       return;
     }
