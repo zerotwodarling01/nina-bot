@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { createInterface } from 'node:readline/promises';
 import makeWASocket, { DisconnectReason } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import { connectDatabase } from './database.js';
@@ -68,21 +69,26 @@ async function startWhatsApp() {
     sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
       if (qr && !state.creds.registered && !pairingCodeRequested) {
         pairingCodeRequested = true;
-        const phoneNumber = (process.env.WHATSAPP_PHONE_NUMBER || '').replace(/\D/g, '');
+        const terminal = createInterface({ input: process.stdin, output: process.stdout });
+        try {
+          const answer = await terminal.question('\n📱 Digite seu número do WhatsApp com DDI e DDD: ');
+          const phoneNumber = answer.replace(/\D/g, '');
 
-        if (!/^\d{8,15}$/.test(phoneNumber)) {
-          connectionStatus = 'awaiting_phone_number';
-          logger.error('Defina WHATSAPP_PHONE_NUMBER nas variáveis do app, com código do país e apenas números.');
-        } else {
-          try {
-            const code = await sock.requestPairingCode(phoneNumber);
-            pairingCodeGeneratedAt = new Date().toISOString();
-            connectionStatus = 'pairing_code_ready';
-            logger.info({ pairingCode: code }, 'Código de pareamento gerado. Digite-o no WhatsApp em Dispositivos conectados > Conectar dispositivo > Conectar com número de telefone.');
-          } catch (error) {
-            connectionStatus = 'pairing_code_error';
-            logger.error(error, 'Falha ao gerar código de pareamento');
+          if (!/^\d{8,15}$/.test(phoneNumber)) {
+            connectionStatus = 'awaiting_phone_number';
+            logger.error('Número inválido. Reinicie o app e informe o número com código do país, DDD e apenas dígitos.');
+            return;
           }
+
+          const code = await sock.requestPairingCode(phoneNumber);
+          pairingCodeGeneratedAt = new Date().toISOString();
+          connectionStatus = 'pairing_code_ready';
+          logger.info({ pairingCode: code }, 'Código de pareamento gerado. Digite-o no WhatsApp em Dispositivos conectados > Conectar dispositivo > Conectar com número de telefone.');
+        } catch (error) {
+          connectionStatus = 'pairing_code_error';
+          logger.error(error, 'Falha ao gerar código de pareamento');
+        } finally {
+          terminal.close();
         }
       }
 
