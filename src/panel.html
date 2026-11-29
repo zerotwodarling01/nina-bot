@@ -55,9 +55,9 @@
     }
     button.addEventListener('click',async()=>{
       const accessToken=token.value.trim();
-      const number=phone.value.replace(/\\D/g,'');
+      const number=phone.value.replace(/\D/g,'');
       if(!accessToken){message.textContent='Informe a chave de acesso do painel.';return;}
-      if(!/^\\d{8,15}$/.test(number)){message.textContent='Confira o número. Use DDI + DDD + número.';return;}
+      if(!/^\d{8,15}$/.test(number)){message.textContent='Confira o número. Use DDI + DDD + número.';return;}
       button.disabled=true;message.textContent='Solicitando código...';codeBox.style.display='none';
       try{
         const response=await fetch('/api/pair',{method:'POST',headers:{'content-type':'application/json','authorization':'Bearer '+accessToken},body:JSON.stringify({phoneNumber:number})});
