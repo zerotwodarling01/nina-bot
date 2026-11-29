@@ -1,0 +1,132 @@
+import http from 'node:http';
+import makeWASocket, { DisconnectReason } from '@whiskeysockets/baileys';
+import pino from 'pino';
+import qrcode from 'qrcode-terminal';
+import { connectDatabase } from './database.js';
+import { useTursoAuthState } from './auth-state.js';
+
+const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
+const port = Number(process.env.PORT || 3000);
+
+let socket;
+let reconnectTimer;
+let shuttingDown = false;
+let connectionStatus = 'starting';
+let latestQrAt = null;
+
+const server = http.createServer((req, res) => {
+  if (req.url === '/health' || req.url === '/') {
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({
+      ok: true,
+      service: 'nina-bot',
+      http: 'online',
+      whatsapp: connectionStatus
+    }));
+    return;
+  }
+
+  if (req.url === '/status') {
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({
+      whatsapp: connectionStatus,
+      qrGeneratedAt: latestQrAt
+    }));
+    return;
+  }
+
+  res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify({ error: 'Not found' }));
+});
+
+server.listen(port, '0.0.0.0', () => {
+  logger.info({ port }, 'HTTP server online');
+});
+
+async function startWhatsApp() {
+  if (shuttingDown) return;
+
+  try {
+    connectionStatus = 'connecting';
+
+    const { state, saveCreds } = await useTursoAuthState();
+    const sock = makeWASocket({
+      auth: state,
+      logger,
+      printQRInTerminal: false,
+      markOnlineOnConnect: false,
+      syncFullHistory: false
+    });
+
+    socket = sock;
+    sock.ev.on('creds.update', saveCreds);
+
+    sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
+      if (qr) {
+        latestQrAt = new Date().toISOString();
+        logger.info('QR Code gerado. Escaneie o QR exibido abaixo nos logs.');
+        qrcode.generate(qr, { small: true });
+      }
+
+      if (connection === 'open') {
+        connectionStatus = 'connected';
+        logger.info('WhatsApp conectado.');
+      }
+
+      if (connection === 'close') {
+        connectionStatus = 'disconnected';
+
+        const statusCode = lastDisconnect?.error?.output?.statusCode;
+        const loggedOut = statusCode === DisconnectReason.loggedOut;
+
+        logger.warn({ statusCode, loggedOut }, 'Conexão WhatsApp encerrada.');
+
+        if (!loggedOut && !shuttingDown) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = setTimeout(() => {
+            startWhatsApp().catch(error => logger.error(error, 'Falha ao reconectar'));
+          }, 5000);
+        } else if (loggedOut) {
+          logger.error('Sessão desconectada pelo WhatsApp. Será necessário parear novamente.');
+        }
+      }
+    });
+  } catch (error) {
+    connectionStatus = 'error';
+    logger.error(error, 'Falha ao iniciar WhatsApp');
+    if (!shuttingDown) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        startWhatsApp().catch(err => logger.error(err, 'Falha ao reiniciar conexão'));
+      }, 10000);
+    }
+  }
+}
+
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info({ signal }, 'Encerrando Nina Bot...');
+  clearTimeout(reconnectTimer);
+
+  try {
+    socket?.end(undefined);
+  } catch (error) {
+    logger.warn(error, 'Erro ao encerrar socket');
+  }
+
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(1), 10000).unref();
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+
+try {
+  await connectDatabase();
+  logger.info('Turso conectado e tabela de autenticação pronta.');
+  await startWhatsApp();
+} catch (error) {
+  logger.fatal(error, 'Não foi possível iniciar a aplicação');
+  process.exitCode = 1;
+}
