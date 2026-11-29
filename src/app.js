@@ -39,6 +39,15 @@ const server = http.createServer((req, res) => {
   res.end(JSON.stringify({ error: 'Not found' }));
 });
 
+server.on('error', error => {
+  if (error.code === 'EADDRINUSE') {
+    logger.warn({ port }, 'Porta HTTP já está em uso. O bot continuará sem iniciar outro servidor HTTP.');
+    return;
+  }
+
+  logger.error(error, 'Falha no servidor HTTP');
+});
+
 server.listen(port, '0.0.0.0', () => {
   logger.info({ port }, 'HTTP server online');
 });
