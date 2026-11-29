@@ -50,6 +50,7 @@ async function startWhatsApp() {
     connectionStatus = 'connecting';
 
     const { state, saveCreds } = await useTursoAuthState();
+    await saveCreds();
     const sock = makeWASocket({
       auth: state,
       logger,
@@ -59,7 +60,9 @@ async function startWhatsApp() {
     });
 
     socket = sock;
-    sock.ev.on('creds.update', saveCreds);
+    sock.ev.on('creds.update', () => {
+      saveCreds().catch(error => logger.error(error, 'Falha ao salvar credenciais no Turso'));
+    });
 
     sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
       if (qr) {
