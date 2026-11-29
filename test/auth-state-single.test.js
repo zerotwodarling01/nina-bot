@@ -10,8 +10,45 @@ const BufferJSON = {
 function makeDb(rows = []) {
   const calls = [];
 
+  const getPath = (root, path) => {
+    const labels = path
+      .slice(2)
+      .split('.')
+      .map(label => label.replace(/^"|"$/g, '').replace(/\\"/g, '"').replace(/\\\\/g, '\\'));
+
+    let value = root;
+    for (const label of labels) value = value?.[label];
+    return value;
+  };
+
+  const setPath = (root, path, value) => {
+    const labels = path
+      .slice(2)
+      .split('.')
+      .map(label => label.replace(/^"|"$/g, '').replace(/\\"/g, '"').replace(/\\\\/g, '\\'));
+
+    let target = root;
+    for (const label of labels.slice(0, -1)) {
+      if (!target[label]) target[label] = {};
+      target = target[label];
+    }
+    target[labels.at(-1)] = value;
+  };
+
+  const removePath = (root, path) => {
+    const labels = path
+      .slice(2)
+      .split('.')
+      .map(label => label.replace(/^"|"$/g, '').replace(/\\"/g, '"').replace(/\\\\/g, '\\'));
+
+    let target = root;
+    for (const label of labels.slice(0, -1)) target = target?.[label];
+    if (target) delete target[labels.at(-1)];
+  };
+
   return {
     calls,
+    rows,
     async execute(query) {
       calls.push(query);
 
@@ -19,33 +56,22 @@ function makeDb(rows = []) {
         return { rows };
       }
 
-      if (typeof query === 'object' && query.sql.includes('json_patch')) {
-        const row = rows.find(item => item.id === 'auth_state');
+      if (typeof query === 'object' && query.sql.includes('json_set')) {
+        const row = rows.find(item => item.id === query.args[2]);
         if (!row) throw new Error('auth_state row is missing');
 
-        const patch = JSON.parse(query.args[0]);
         const current = JSON.parse(row.value);
+        setPath(current, query.args[0], JSON.parse(query.args[1]));
+        row.value = JSON.stringify(current);
+        return { rows: [] };
+      }
 
-        const mergePatch = (target, source) => {
-          for (const [key, value] of Object.entries(source)) {
-            if (value === null) {
-              delete target[key];
-            } else if (
-              value &&
-              typeof value === 'object' &&
-              !Array.isArray(value) &&
-              target[key] &&
-              typeof target[key] === 'object' &&
-              !Array.isArray(target[key])
-            ) {
-              mergePatch(target[key], value);
-            } else {
-              target[key] = value;
-            }
-          }
-        };
+      if (typeof query === 'object' && query.sql.includes('json_remove')) {
+        const row = rows.find(item => item.id === query.args[1]);
+        if (!row) throw new Error('auth_state row is missing');
 
-        mergePatch(current, patch);
+        const current = JSON.parse(row.value);
+        removePath(current, query.args[0]);
         row.value = JSON.stringify(current);
         return { rows: [] };
       }
@@ -60,9 +86,7 @@ function makeDb(rows = []) {
 
     async batch(statements) {
       calls.push({ batch: statements });
-      for (const statement of statements) {
-        await this.execute(statement);
-      }
+      for (const statement of statements) await this.execute(statement);
       return { results: [] };
     }
   };
@@ -118,7 +142,7 @@ test('loads legacy rows once for migration', async () => {
   assert.equal(db.calls.filter(query => typeof query === 'string').length, 1);
 });
 
-test('persists only changed key fields', async () => {
+test('replaces only the changed key field', async () => {
   const db = makeDb([
     {
       id: 'auth_state',
@@ -127,7 +151,7 @@ test('persists only changed key fields', async () => {
         keys: {
           session: {
             old: { key: 'keep' },
-            changed: { key: 'old' }
+            changed: { key: 'old', removed: true }
           }
         }
       })
@@ -140,13 +164,12 @@ test('persists only changed key fields', async () => {
     session: { changed: { key: 'new' } }
   });
 
-  const persisted = JSON.parse(db.calls
-    .find(row => row.id === 'auth_state').value);
+  const persisted = JSON.parse(db.rows.find(row => row.id === 'auth_state').value);
 
   assert.deepEqual(persisted.keys.session.old, { key: 'keep' });
   assert.deepEqual(persisted.keys.session.changed, { key: 'new' });
   assert.equal(
-    db.calls.filter(query => typeof query === 'object' && query.sql?.includes('json_patch')).length,
+    db.calls.filter(query => typeof query === 'object' && query.sql?.includes('json_set')).length,
     1
   );
 });
@@ -174,7 +197,7 @@ test('coalesces multiple changes into one Turso batch', async () => {
   assert.equal(batches.length, 1);
   assert.equal(batches[0].batch.length, 2);
 
-  const persisted = JSON.parse(db.calls.find(row => row.id === 'auth_state').value);
+  const persisted = JSON.parse(db.rows.find(row => row.id === 'auth_state').value);
   assert.deepEqual(persisted.keys.session, {
     one: { value: 1 },
     two: { value: 2 }
@@ -204,8 +227,33 @@ test('coalesces repeated updates to the same key before persistence', async () =
   assert.equal(batches.length, 1);
   assert.equal(batches[0].batch.length, 1);
 
-  const persisted = JSON.parse(db.calls.find(row => row.id === 'auth_state').value);
+  const persisted = JSON.parse(db.rows.find(row => row.id === 'auth_state').value);
   assert.deepEqual(persisted.keys.session.same, { value: 2 });
+});
+
+test('persists key deletion as a small JSON path operation', async () => {
+  const db = makeDb([
+    {
+      id: 'auth_state',
+      value: JSON.stringify({
+        creds: {},
+        keys: { session: { peer: { key: 'remove-me' } } }
+      })
+    }
+  ]);
+
+  const auth = await createStore(db);
+
+  await auth.state.keys.set({
+    session: { peer: null }
+  });
+
+  const persisted = JSON.parse(db.rows.find(row => row.id === 'auth_state').value);
+  assert.equal(persisted.keys.session.peer, undefined);
+  assert.equal(
+    db.calls.filter(query => typeof query === 'object' && query.sql?.includes('json_remove')).length,
+    1
+  );
 });
 
 test('saveCreds persists only the credentials patch', async () => {
@@ -224,7 +272,7 @@ test('saveCreds persists only the credentials patch', async () => {
 
   await auth.saveCreds();
 
-  const persisted = JSON.parse(db.calls.find(row => row.id === 'auth_state').value);
+  const persisted = JSON.parse(db.rows.find(row => row.id === 'auth_state').value);
   assert.deepEqual(persisted.creds, { registered: true, old: true });
   assert.deepEqual(persisted.keys.session.peer, { key: 'keep' });
 });
