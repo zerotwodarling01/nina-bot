@@ -7,7 +7,7 @@ const ORIGINAL_UPLOAD_TIMEOUT_MS = 30_000;
 const EXTENDED_UPLOAD_TIMEOUT_MS = 120_000;
 
 export function patchBaileysUploadTimeout(source) {
-  const declarationPattern = /((?:export\\s+)?const\\s+UPLOAD_TIMEOUT\\s*=\\s*)(\\d+)\\b/g;
+  const declarationPattern = /((?:export\s+)?const\s+UPLOAD_TIMEOUT\s*=\s*)(\d+)\b/g;
   const matches = [...source.matchAll(declarationPattern)];
 
   if (matches.length !== 1) {
