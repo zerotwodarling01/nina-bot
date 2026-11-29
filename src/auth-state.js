@@ -12,6 +12,29 @@ const KEY_UPSERT_SQL = `INSERT INTO bot_auth (id, value, updated_at)
     value = excluded.value,
     updated_at = CURRENT_TIMESTAMP`;
 
+export function createSharedAuthStateLoader(load) {
+  if (typeof load !== 'function') {
+    throw new TypeError('The auth-state loader must be a function.');
+  }
+
+  let statePromise;
+
+  return function loadSharedAuthState() {
+    if (!statePromise) {
+      const pendingLoad = Promise.resolve().then(load);
+      statePromise = pendingLoad;
+
+      pendingLoad.catch(() => {
+        if (statePromise === pendingLoad) {
+          statePromise = undefined;
+        }
+      });
+    }
+
+    return statePromise;
+  };
+}
+
 export async function useTursoAuthState(logger) {
   const [baileys, database] = await Promise.all([
     import('@whiskeysockets/baileys'),
