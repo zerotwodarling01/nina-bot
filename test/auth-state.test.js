@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 
 const BufferJSON = {
   replacer(_key, value) {
-    if (Buffer.isBuffer(value)) {
-      return { __testBuffer: true, data: [...value] };
+    if (value?.type === 'Buffer' && Array.isArray(value.data)) {
+      return { __testBuffer: true, data: value.data };
     }
     return value;
   },
