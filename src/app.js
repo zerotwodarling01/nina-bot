@@ -6,7 +6,7 @@ import { connectDatabase } from './database.js';
 import { useTursoAuthState } from './auth-state.js';
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
-const port = Number(process.env.HTTP_PORT || 3000);
+const initialHttpPort = Number(process.env.HTTP_PORT || 8080);
 
 let socket;
 let reconnectTimer;
@@ -39,18 +39,28 @@ const server = http.createServer((req, res) => {
   res.end(JSON.stringify({ error: 'Not found' }));
 });
 
-server.on('error', error => {
-  if (error.code === 'EADDRINUSE') {
-    logger.warn({ port }, 'Porta HTTP já está em uso. O bot continuará sem iniciar outro servidor HTTP.');
+function listenOnAvailablePort(port) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    logger.error({ port }, 'Nenhuma porta HTTP válida disponível.');
     return;
   }
 
-  logger.error(error, 'Falha no servidor HTTP');
-});
+  server.once('error', error => {
+    if (error.code === 'EADDRINUSE') {
+      logger.warn({ port, nextPort: port + 1 }, 'Porta HTTP ocupada. Tentando a próxima porta.');
+      listenOnAvailablePort(port + 1);
+      return;
+    }
 
-server.listen(port, '0.0.0.0', () => {
-  logger.info({ port }, 'HTTP server online');
-});
+    logger.error(error, 'Falha no servidor HTTP');
+  });
+
+  server.listen(port, '0.0.0.0', () => {
+    logger.info({ port }, 'HTTP server online');
+  });
+}
+
+listenOnAvailablePort(initialHttpPort);
 
 async function startWhatsApp() {
   if (shuttingDown) return;
