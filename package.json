@@ -2,12 +2,19 @@
   "name": "nina-bot",
   "version": "1.0.0",
   "private": true,
-  "description": "Minimal HTTP service for Hostless Cloud deployment testing",
-  "main": "index.js",
+  "type": "module",
+  "description": "WhatsApp bot with Baileys, HTTP health server and Turso persistence",
+  "main": "src/index.js",
   "scripts": {
-    "start": "node index.js"
+    "start": "node src/index.js"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.18.0",
+    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "pino": "^9.6.0",
+    "qrcode-terminal": "^0.12.0"
   }
 }
