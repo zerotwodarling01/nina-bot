@@ -1,7 +1,6 @@
 import http from 'node:http';
 import makeWASocket, { DisconnectReason } from '@whiskeysockets/baileys';
 import pino from 'pino';
-import qrcode from 'qrcode-terminal';
 import { connectDatabase } from './database.js';
 import { useTursoAuthState } from './auth-state.js';
 
@@ -12,7 +11,7 @@ let socket;
 let reconnectTimer;
 let shuttingDown = false;
 let connectionStatus = 'starting';
-let latestQrAt = null;
+let pairingCodeGeneratedAt = null;
 
 const server = http.createServer((req, res) => {
   if (req.url === '/health' || req.url === '/') {
@@ -30,7 +29,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({
       whatsapp: connectionStatus,
-      qrGeneratedAt: latestQrAt
+      pairingCodeGeneratedAt
     }));
     return;
   }
@@ -60,15 +59,31 @@ async function startWhatsApp() {
     });
 
     socket = sock;
+    let pairingCodeRequested = false;
+
     sock.ev.on('creds.update', () => {
       saveCreds().catch(error => logger.error(error, 'Falha ao salvar credenciais no Turso'));
     });
 
     sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
-      if (qr) {
-        latestQrAt = new Date().toISOString();
-        logger.info('QR Code gerado. Escaneie o QR exibido abaixo nos logs.');
-        qrcode.generate(qr, { small: true });
+      if (qr && !state.creds.registered && !pairingCodeRequested) {
+        pairingCodeRequested = true;
+        const phoneNumber = (process.env.WHATSAPP_PHONE_NUMBER || '').replace(/\D/g, '');
+
+        if (!/^\d{8,15}$/.test(phoneNumber)) {
+          connectionStatus = 'awaiting_phone_number';
+          logger.error('Defina WHATSAPP_PHONE_NUMBER nas variáveis do app, com código do país e apenas números.');
+        } else {
+          try {
+            const code = await sock.requestPairingCode(phoneNumber);
+            pairingCodeGeneratedAt = new Date().toISOString();
+            connectionStatus = 'pairing_code_ready';
+            logger.info({ pairingCode: code }, 'Código de pareamento gerado. Digite-o no WhatsApp em Dispositivos conectados > Conectar dispositivo > Conectar com número de telefone.');
+          } catch (error) {
+            connectionStatus = 'pairing_code_error';
+            logger.error(error, 'Falha ao gerar código de pareamento');
+          }
+        }
       }
 
       if (connection === 'open') {
