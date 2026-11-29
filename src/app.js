@@ -20,7 +20,7 @@ let pairingCode = null;
 let pairingRequestInProgress = false;
 let lastPairingRequestAt = 0;
 
-const page = \`<!doctype html>
+const page = `<!doctype html>
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8">
@@ -96,7 +96,7 @@ const page = \`<!doctype html>
     setInterval(refreshStatus,5000);
   </script>
 </body>
-</html>\`;
+</html>`;
 
 function sendJson(res, status, data) {
   res.writeHead(status, {
