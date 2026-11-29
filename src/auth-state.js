@@ -62,6 +62,10 @@ export async function useTursoAuthState(logger) {
  * persisted successfully, so a failed migration does not destroy the old
  * session.
  */
+export async function createTursoAuthState(options) {
+  return createSingleTursoAuthState(options);
+}
+
 export async function createSingleTursoAuthState({
   db,
   BufferJSON,
