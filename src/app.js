@@ -2,7 +2,7 @@ import 'dotenv/config';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { timingSafeEqual } from 'node:crypto';
-import makeWASocket, { DisconnectReason, normalizeMessageContent } from '@whiskeysockets/baileys';
+import makeWASocket, { DisconnectReason, normalizeMessageContent, fetchLatestBaileysVersion } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import { connectDatabase } from './database.js';
 import { createSharedAuthStateLoader, useTursoAuthState } from './auth-state.js';
@@ -208,12 +208,20 @@ async function startWhatsApp() {
       if (shuttingDown) return;
 
       const { state, saveCreds } = authStateStore;
+      const { version, isLatest } = await fetchLatestBaileysVersion();
+      logger.info({ version, isLatest }, 'Versão do protocolo WhatsApp selecionada.');
+
       const sock = makeWASocket({
         auth: state,
+        version,
         logger,
         printQRInTerminal: false,
         markOnlineOnConnect: false,
-        syncFullHistory: false
+        syncFullHistory: false,
+        // Alinhado ao Chiru: tolera inicializações e envios lentos sem timeout prematuro.
+        connectTimeoutMs: 24 * 60 * 60 * 1000,
+        // Dá mais margem às consultas do WhatsApp em conexões de alta latência.
+        defaultQueryTimeoutMs: 120_000
       });
 
       socket = sock;

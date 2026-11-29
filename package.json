@@ -7,14 +7,15 @@
   "main": "src/app.js",
   "scripts": {
     "start": "node src/app.js",
-    "test": "node --test"
+    "test": "node --test",
+    "postinstall": "node scripts/patch-baileys-timeout.js"
   },
   "engines": {
     "node": ">=24"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",
-    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "@whiskeysockets/baileys": "7.0.0-rc13",
     "dotenv": "^16.4.7",
     "pino": "^9.6.0"
   }
