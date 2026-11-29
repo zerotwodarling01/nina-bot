@@ -3,62 +3,14 @@ import {
   initAuthCreds,
   proto
 } from '@whiskeysockets/baileys';
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { getDatabase } from './database.js';
 
-function getEncryptionKey() {
-  const value = process.env.AUTH_ENCRYPTION_KEY;
-  if (!value) throw new Error('AUTH_ENCRYPTION_KEY não configurada.');
-
-  const key = Buffer.from(value, 'base64');
-  if (key.length !== 32) {
-    throw new Error('AUTH_ENCRYPTION_KEY precisa ser uma chave Base64 de 32 bytes.');
-  }
-  return key;
-}
-
-function encrypt(value) {
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', getEncryptionKey(), iv);
-  const encrypted = Buffer.concat([
-    cipher.update(value, 'utf8'),
-    cipher.final()
-  ]);
-  const tag = cipher.getAuthTag();
-
-  return [
-    'v1',
-    iv.toString('base64'),
-    tag.toString('base64'),
-    encrypted.toString('base64')
-  ].join(':');
-}
-
-function decrypt(value) {
-  const [version, ivText, tagText, dataText] = value.split(':');
-  if (version !== 'v1' || !ivText || !tagText || !dataText) {
-    throw new Error('Formato de credencial inválido no Turso.');
-  }
-
-  const decipher = createDecipheriv(
-    'aes-256-gcm',
-    getEncryptionKey(),
-    Buffer.from(ivText, 'base64')
-  );
-  decipher.setAuthTag(Buffer.from(tagText, 'base64'));
-
-  return Buffer.concat([
-    decipher.update(Buffer.from(dataText, 'base64')),
-    decipher.final()
-  ]).toString('utf8');
-}
-
 function serialize(value) {
-  return encrypt(JSON.stringify(value, BufferJSON.replacer));
+  return JSON.stringify(value, BufferJSON.replacer);
 }
 
 function deserialize(value) {
-  return JSON.parse(decrypt(value), BufferJSON.reviver);
+  return JSON.parse(value, BufferJSON.reviver);
 }
 
 export async function useTursoAuthState() {
