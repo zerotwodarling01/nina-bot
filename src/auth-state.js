@@ -5,16 +5,15 @@ const LEGACY_CREDS_ID = 'creds';
 const LEGACY_KEY_PREFIX = 'key:';
 const BATCH_DELAY_MS = 25;
 
-const STATE_PATCH_SQL = 'UPDATE bot_auth\n' +
-  'SET value = json_patch(value, json(?)),\n' +
+const STATE_SET_SQL = 'UPDATE bot_auth\n' +
+  'SET value = json_set(value, ?, json(?)),\n' +
   '    updated_at = CURRENT_TIMESTAMP\n' +
   'WHERE id = ?';
 
-const STATE_UPSERT_SQL = 'INSERT INTO bot_auth (id, value, updated_at)\n' +
-  'VALUES (?, ?, CURRENT_TIMESTAMP)\n' +
-  'ON CONFLICT(id) DO UPDATE SET\n' +
-  '  value = excluded.value,\n' +
-  '  updated_at = CURRENT_TIMESTAMP';
+const STATE_REMOVE_SQL = 'UPDATE bot_auth\n' +
+  'SET value = json_remove(value, ?),\n' +
+  '    updated_at = CURRENT_TIMESTAMP\n' +
+  'WHERE id = ?';
 
 export function createSharedAuthStateLoader(load) {
   if (typeof load !== 'function') {
@@ -58,9 +57,9 @@ export async function useTursoAuthState(logger) {
  * Keeps the complete Baileys authentication state in RAM after one database
  * load. Normal key reads never query Turso.
  *
- * Writes are persisted as JSON merge patches containing only changed fields.
- * Multiple changes arriving close together are coalesced into one Turso batch,
- * so the database receives the differences instead of a full auth snapshot.
+ * Writes contain only changed fields. Changes arriving close together are
+ * coalesced and sent through one Turso batch, avoiding full auth snapshots and
+ * avoiding a database round trip for every key mutation.
  *
  * Legacy rows are loaded once for migration when auth_state does not exist.
  * They are retained until the new state has been persisted successfully.
@@ -128,6 +127,13 @@ export async function createSingleTursoAuthState({
   let flushTimer = null;
   let pendingResolvers = [];
 
+  const escapePathLabel = value => String(value)
+    .replaceAll('\\', '\\\\')
+    .replaceAll('"', '\\"');
+
+  const keyPath = (type, id) =>
+    '$.keys."' + escapePathLabel(type) + '"."' + escapePathLabel(id) + '"';
+
   const scheduleFlush = () => {
     if (flushTimer) return;
 
@@ -175,29 +181,27 @@ export async function createSingleTursoAuthState({
 
     if (creds !== null) {
       statements.push({
-        sql: STATE_PATCH_SQL,
-        args: [
-          JSON.stringify({ creds: JSON.parse(creds) }),
-          STATE_ID
-        ]
+        sql: STATE_SET_SQL,
+        args: ['$.creds', creds, STATE_ID]
       });
     }
 
     for (const change of changes.values()) {
-      const patch = {
-        keys: {
-          [change.type]: {
-            [change.id]: change.value === null
-              ? null
-              : JSON.parse(change.value)
-          }
-        }
-      };
-
-      statements.push({
-        sql: STATE_PATCH_SQL,
-        args: [JSON.stringify(patch), STATE_ID]
-      });
+      if (change.value === null) {
+        statements.push({
+          sql: STATE_REMOVE_SQL,
+          args: [keyPath(change.type, change.id), STATE_ID]
+        });
+      } else {
+        statements.push({
+          sql: STATE_SET_SQL,
+          args: [
+            keyPath(change.type, change.id),
+            change.value,
+            STATE_ID
+          ]
+        });
+      }
     }
 
     const startedAt = Date.now();
@@ -215,7 +219,11 @@ export async function createSingleTursoAuthState({
         operation: 'auth.state.patch',
         changedFields: statements.length,
         serializedBytes: statements.reduce(
-          (total, statement) => total + Buffer.byteLength(statement.args[0]),
+          (total, statement) => total + (
+            statement.args[1] === undefined
+              ? 0
+              : Buffer.byteLength(String(statement.args[1]))
+          ),
           0
         ),
         durationMs: Date.now() - startedAt
@@ -278,7 +286,7 @@ export async function createSingleTursoAuthState({
           }
 
           changes.push({
-            key: type + '\\u0000' + id,
+            key: type + '\u0000' + id,
             type,
             id,
             value: value == null ? null : serialize(value)
