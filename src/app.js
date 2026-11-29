@@ -8,7 +8,7 @@ import { connectDatabase } from './database.js';
 import { useTursoAuthState } from './auth-state.js';
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
-const initialHttpPort = Number(process.env.HTTP_PORT || 8080);
+const initialHttpPort = Number(process.env.PORT || process.env.HTTP_PORT || 8080);
 const pairingAccessToken = process.env.PAIRING_ACCESS_TOKEN || '';
 
 let socket;
