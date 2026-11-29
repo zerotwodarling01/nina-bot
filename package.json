@@ -9,11 +9,12 @@
     "start": "node src/app.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",
     "@whiskeysockets/baileys": "7.0.0-rc14",
+    "dotenv": "^16.4.7",
     "pino": "^9.6.0"
   }
 }
