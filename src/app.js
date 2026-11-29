@@ -2,7 +2,7 @@ import 'dotenv/config';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { timingSafeEqual } from 'node:crypto';
-import makeWASocket, { DisconnectReason } from '@whiskeysockets/baileys';
+import makeWASocket, { DisconnectReason, normalizeMessageContent } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import { connectDatabase } from './database.js';
 import { useTursoAuthState } from './auth-state.js';
@@ -208,8 +208,17 @@ async function startWhatsApp() {
       for (const message of messages) {
         if (!message.message || message.key.fromMe) continue;
 
-        const text = message.message.conversation ||
-          message.message.extendedTextMessage?.text ||
+        // Normalize wrapped WhatsApp messages (ephemeral, view-once, etc.)
+        // before reading their text or captions.
+        const content = normalizeMessageContent(message.message);
+        const text = content?.conversation ||
+          content?.extendedTextMessage?.text ||
+          content?.imageMessage?.caption ||
+          content?.videoMessage?.caption ||
+          content?.documentMessage?.caption ||
+          content?.buttonsResponseMessage?.selectedButtonId ||
+          content?.listResponseMessage?.singleSelectReply?.selectedRowId ||
+          content?.templateButtonReplyMessage?.selectedId ||
           '';
 
         if (text.trim().toLowerCase() !== '.ping') continue;
