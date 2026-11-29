@@ -27,7 +27,7 @@ export function patchBaileysUploadTimeout(source) {
 
   return source.replace(
     matches[0][0],
-    `${matches[1]}${EXTENDED_UPLOAD_TIMEOUT_MS}`
+    `${matches[0][1]}${EXTENDED_UPLOAD_TIMEOUT_MS}`
   );
 }
 
