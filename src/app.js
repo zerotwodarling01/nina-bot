@@ -212,6 +212,8 @@ async function startWhatsApp() {
         if (!jid) continue;
 
         try {
+          const delay = Math.floor(Math.random() * 201) + 600;
+          await new Promise(resolve => setTimeout(resolve, delay));
           await sock.sendMessage(jid, {
             text: '🏓 Pong! Nina Bot está online.'
           });
