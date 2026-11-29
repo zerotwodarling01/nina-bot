@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "description": "WhatsApp bot with Baileys, HTTP health server and Turso persistence",
-  "main": "src/index.js",
+  "main": "src/app.js",
   "scripts": {
-    "start": "node src/index.js"
+    "start": "node src/app.js"
   },
   "engines": {
     "node": ">=20"
