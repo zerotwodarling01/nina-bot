@@ -196,6 +196,32 @@ async function startWhatsApp() {
 
     socket = sock;
 
+    sock.ev.on('messages.upsert', async ({ messages, type }) => {
+      if (type !== 'notify') return;
+
+      for (const message of messages) {
+        if (!message.message || message.key.fromMe) continue;
+
+        const text = message.message.conversation ||
+          message.message.extendedTextMessage?.text ||
+          '';
+
+        if (text.trim().toLowerCase() !== '.ping') continue;
+
+        const jid = message.key.remoteJid;
+        if (!jid) continue;
+
+        try {
+          await sock.sendMessage(jid, {
+            text: '🏓 Pong! Nina Bot está online.'
+          });
+          logger.info({ jid }, 'Comando .ping respondido.');
+        } catch (error) {
+          logger.error(error, 'Falha ao responder comando .ping');
+        }
+      }
+    });
+
     sock.ev.on('creds.update', () => {
       saveCreds().catch(error => logger.error(error, 'Falha ao salvar credenciais no Turso'));
     });
