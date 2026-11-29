@@ -6,7 +6,8 @@
   "description": "WhatsApp bot with Baileys, HTTP health server and Turso persistence",
   "main": "src/app.js",
   "scripts": {
-    "start": "node src/app.js"
+    "start": "node src/app.js",
+    "test": "node --test"
   },
   "engines": {
     "node": ">=24"
