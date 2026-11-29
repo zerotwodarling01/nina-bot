@@ -23,6 +23,12 @@ let lastPairingRequestAt = 0;
 
 const page = await readFile(new URL('./panel.html', import.meta.url), 'utf8');
 
+async function sendCommandReply(sock, jid, content) {
+  const delay = Math.floor(Math.random() * 201) + 600;
+  await new Promise(resolve => setTimeout(resolve, delay));
+  return sock.sendMessage(jid, content);
+}
+
 function sendJson(res, status, data) {
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
@@ -212,9 +218,7 @@ async function startWhatsApp() {
         if (!jid) continue;
 
         try {
-          const delay = Math.floor(Math.random() * 201) + 600;
-          await new Promise(resolve => setTimeout(resolve, delay));
-          await sock.sendMessage(jid, {
+          await sendCommandReply(sock, jid, {
             text: '🏓 Pong! Nina Bot está online.'
           });
           logger.info({ jid }, 'Comando .ping respondido.');
