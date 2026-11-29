@@ -250,3 +250,36 @@ test('rolls back failed key batches and keeps the queue usable', async () => {
   ]);
   assert.equal(store.pendingWrites, 0);
 });
+
+test('shared auth-state loader reuses one state instance across reconnects', async () => {
+  const { createSharedAuthStateLoader } = await import('../src/auth-state.js');
+  let loads = 0;
+  const sharedStore = { state: { creds: { registered: true } } };
+  const load = createSharedAuthStateLoader(async () => {
+    loads += 1;
+    return sharedStore;
+  });
+
+  const [first, second] = await Promise.all([load(), load()]);
+  const third = await load();
+
+  assert.equal(first, sharedStore);
+  assert.equal(second, sharedStore);
+  assert.equal(third, sharedStore);
+  assert.equal(loads, 1);
+});
+
+test('shared auth-state loader retries after a failed initial load', async () => {
+  const { createSharedAuthStateLoader } = await import('../src/auth-state.js');
+  let loads = 0;
+  const sharedStore = { state: {} };
+  const load = createSharedAuthStateLoader(async () => {
+    loads += 1;
+    if (loads === 1) throw new Error('temporary database failure');
+    return sharedStore;
+  });
+
+  await assert.rejects(load(), /temporary database failure/);
+  assert.equal(await load(), sharedStore);
+  assert.equal(loads, 2);
+});
