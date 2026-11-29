@@ -5,7 +5,7 @@ import { timingSafeEqual } from 'node:crypto';
 import makeWASocket, { DisconnectReason, normalizeMessageContent } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import { connectDatabase } from './database.js';
-import { useTursoAuthState } from './auth-state.js';
+import { createSharedAuthStateLoader, useTursoAuthState } from './auth-state.js';
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
 const initialHttpPort = Number(process.env.PORT || process.env.HTTP_PORT || 8080);
@@ -13,7 +13,13 @@ const pairingAccessToken = process.env.PAIRING_ACCESS_TOKEN || '';
 
 let socket;
 let reconnectTimer;
+let authStateStore;
+let authStoreReady = false;
+let startPromise = null;
+let shutdownPromise = null;
 let shuttingDown = false;
+
+const getAuthState = createSharedAuthStateLoader(() => useTursoAuthState(logger));
 let connectionStatus = 'starting';
 let pairingCodeGeneratedAt = null;
 let pairingReady = false;
@@ -186,120 +192,183 @@ listenOnAvailablePort(initialHttpPort);
 
 async function startWhatsApp() {
   if (shuttingDown) return;
+  if (startPromise) return startPromise;
 
+  const startup = (async () => {
+    try {
+      connectionStatus = 'connecting';
+
+      authStateStore = await getAuthState();
+      if (shuttingDown) return;
+
+      if (!authStoreReady) {
+        await authStateStore.saveCreds();
+        authStoreReady = true;
+      }
+      if (shuttingDown) return;
+
+      const { state, saveCreds } = authStateStore;
+      const sock = makeWASocket({
+        auth: state,
+        logger,
+        printQRInTerminal: false,
+        markOnlineOnConnect: false,
+        syncFullHistory: false
+      });
+
+      socket = sock;
+
+      sock.ev.on('messages.upsert', async ({ messages, type }) => {
+        if (type !== 'notify') return;
+
+        for (const message of messages) {
+          if (!message.message || message.key.fromMe) continue;
+
+          // Normalize wrapped WhatsApp messages (ephemeral, view-once, etc.)
+          // before reading their text or captions.
+          const content = normalizeMessageContent(message.message);
+          const text = content?.conversation ||
+            content?.extendedTextMessage?.text ||
+            content?.imageMessage?.caption ||
+            content?.videoMessage?.caption ||
+            content?.documentMessage?.caption ||
+            content?.buttonsResponseMessage?.selectedButtonId ||
+            content?.listResponseMessage?.singleSelectReply?.selectedRowId ||
+            content?.templateButtonReplyMessage?.selectedId ||
+            '';
+
+          if (text.trim().toLowerCase() !== '.ping') continue;
+
+          const jid = message.key.remoteJid;
+          if (!jid) continue;
+
+          try {
+            await sendCommandReply(sock, jid, {
+              text: '🏓 Pong! Nina Bot está online.'
+            });
+            logger.info({ jid }, 'Comando .ping respondido.');
+          } catch (error) {
+            logger.error(error, 'Falha ao responder comando .ping');
+          }
+        }
+      });
+
+      sock.ev.on('creds.update', () => {
+        saveCreds().catch(error => logger.error(error, 'Falha ao salvar credenciais no Turso'));
+      });
+
+      sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
+        if (qr && !state.creds.registered) {
+          pairingReady = true;
+          if (connectionStatus === 'connecting') connectionStatus = 'awaiting_pairing';
+        }
+
+        if (connection === 'open') {
+          connectionStatus = 'connected';
+          pairingReady = false;
+          pairingCode = null;
+          logger.info('WhatsApp conectado.');
+        }
+
+        if (connection === 'close') {
+          connectionStatus = 'disconnected';
+          pairingReady = false;
+          pairingCode = null;
+
+          const statusCode = lastDisconnect?.error?.output?.statusCode;
+          const loggedOut = statusCode === DisconnectReason.loggedOut;
+
+          logger.warn({ statusCode, loggedOut }, 'Conexão WhatsApp encerrada.');
+
+          if (!loggedOut && !shuttingDown) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = setTimeout(() => {
+              startWhatsApp().catch(error => logger.error(error, 'Falha ao reconectar'));
+            }, 5000);
+          } else if (loggedOut) {
+            logger.error('Sessão desconectada pelo WhatsApp. Será necessário parear novamente.');
+          }
+        }
+      });
+    } catch (error) {
+      connectionStatus = 'error';
+      logger.error(error, 'Falha ao iniciar WhatsApp');
+      if (!shuttingDown) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(() => {
+          startWhatsApp().catch(err => logger.error(err, 'Falha ao reiniciar conexão'));
+        }, 10000);
+      }
+    }
+  })();
+
+  startPromise = startup;
   try {
-    connectionStatus = 'connecting';
-
-    const { state, saveCreds } = await useTursoAuthState();
-    await saveCreds();
-    const sock = makeWASocket({
-      auth: state,
-      logger,
-      printQRInTerminal: false,
-      markOnlineOnConnect: false,
-      syncFullHistory: false
-    });
-
-    socket = sock;
-
-    sock.ev.on('messages.upsert', async ({ messages, type }) => {
-      if (type !== 'notify') return;
-
-      for (const message of messages) {
-        if (!message.message || message.key.fromMe) continue;
-
-        // Normalize wrapped WhatsApp messages (ephemeral, view-once, etc.)
-        // before reading their text or captions.
-        const content = normalizeMessageContent(message.message);
-        const text = content?.conversation ||
-          content?.extendedTextMessage?.text ||
-          content?.imageMessage?.caption ||
-          content?.videoMessage?.caption ||
-          content?.documentMessage?.caption ||
-          content?.buttonsResponseMessage?.selectedButtonId ||
-          content?.listResponseMessage?.singleSelectReply?.selectedRowId ||
-          content?.templateButtonReplyMessage?.selectedId ||
-          '';
-
-        if (text.trim().toLowerCase() !== '.ping') continue;
-
-        const jid = message.key.remoteJid;
-        if (!jid) continue;
-
-        try {
-          await sendCommandReply(sock, jid, {
-            text: '🏓 Pong! Nina Bot está online.'
-          });
-          logger.info({ jid }, 'Comando .ping respondido.');
-        } catch (error) {
-          logger.error(error, 'Falha ao responder comando .ping');
-        }
-      }
-    });
-
-    sock.ev.on('creds.update', () => {
-      saveCreds().catch(error => logger.error(error, 'Falha ao salvar credenciais no Turso'));
-    });
-
-    sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
-      if (qr && !state.creds.registered) {
-        pairingReady = true;
-        if (connectionStatus === 'connecting') connectionStatus = 'awaiting_pairing';
-      }
-
-      if (connection === 'open') {
-        connectionStatus = 'connected';
-        pairingReady = false;
-        pairingCode = null;
-        logger.info('WhatsApp conectado.');
-      }
-
-      if (connection === 'close') {
-        connectionStatus = 'disconnected';
-        pairingReady = false;
-        pairingCode = null;
-
-        const statusCode = lastDisconnect?.error?.output?.statusCode;
-        const loggedOut = statusCode === DisconnectReason.loggedOut;
-
-        logger.warn({ statusCode, loggedOut }, 'Conexão WhatsApp encerrada.');
-
-        if (!loggedOut && !shuttingDown) {
-          clearTimeout(reconnectTimer);
-          reconnectTimer = setTimeout(() => {
-            startWhatsApp().catch(error => logger.error(error, 'Falha ao reconectar'));
-          }, 5000);
-        } else if (loggedOut) {
-          logger.error('Sessão desconectada pelo WhatsApp. Será necessário parear novamente.');
-        }
-      }
-    });
-  } catch (error) {
-    connectionStatus = 'error';
-    logger.error(error, 'Falha ao iniciar WhatsApp');
-    if (!shuttingDown) {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = setTimeout(() => {
-        startWhatsApp().catch(err => logger.error(err, 'Falha ao reiniciar conexão'));
-      }, 10000);
+    await startup;
+  } finally {
+    if (startPromise === startup) {
+      startPromise = null;
     }
   }
 }
 
 async function shutdown(signal) {
-  if (shuttingDown) return;
+  if (shutdownPromise) return shutdownPromise;
+
   shuttingDown = true;
   logger.info({ signal }, 'Encerrando Nina Bot...');
   clearTimeout(reconnectTimer);
 
-  try {
-    socket?.end(undefined);
-  } catch (error) {
-    logger.warn(error, 'Erro ao encerrar socket');
-  }
+  const forceExitTimer = setTimeout(() => {
+    logger.fatal('Tempo limite atingido ao encerrar. Finalizando processo.');
+    process.exit(1);
+  }, 10000).unref();
 
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(1), 10000).unref();
+  shutdownPromise = (async () => {
+    if (startPromise) {
+      try {
+        await startPromise;
+      } catch (error) {
+        logger.error(error, 'Falha pendente durante inicialização no encerramento.');
+      }
+    }
+
+    try {
+      socket?.end(undefined);
+    } catch (error) {
+      logger.warn(error, 'Erro ao encerrar socket');
+    }
+
+    try {
+      await authStateStore?.flushPendingWrites();
+      if (authStateStore) {
+        logger.info({
+          pendingWrites: authStateStore.pendingWrites
+        }, 'Fila de autenticação drenada.');
+      }
+    } catch (error) {
+      process.exitCode = 1;
+      logger.error(error, 'Falha ao concluir gravações pendentes de autenticação.');
+    }
+
+    if (server.listening) {
+      await new Promise(resolve => {
+        server.close(error => {
+          if (error) {
+            process.exitCode = 1;
+            logger.error(error, 'Falha ao fechar servidor HTTP.');
+          }
+          resolve();
+        });
+      });
+    }
+  })();
+
+  try {
+    await shutdownPromise;
+  } finally {
+    clearTimeout(forceExitTimer);
+  }
 }
 
 process.on('SIGTERM', () => shutdown('SIGTERM'));
