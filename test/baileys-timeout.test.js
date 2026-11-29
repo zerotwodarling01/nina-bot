@@ -53,7 +53,7 @@ test('installed Baileys is rc13 and the postinstall patch is active', async () =
   );
 
   assert.equal(metadata.version, '7.0.0-rc13');
-  assert.match(defaults, /UPLOAD_TIMEOUT\\s*=\\s*120000/);
+  assert.match(defaults, /UPLOAD_TIMEOUT\s*=\s*120000/);
 });
 
 test('installed Baileys exports the socket factory and live WA version helper', async () => {
