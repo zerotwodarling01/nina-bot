@@ -2,14 +2,19 @@ import { createSerialWriteQueue } from './write-queue.js';
 
 const STATE_ID = 'auth_state';
 const LEGACY_CREDS_ID = 'creds';
-
-const STATE_UPSERT_SQL = `INSERT INTO bot_auth (id, value, updated_at)
-  VALUES (?, ?, CURRENT_TIMESTAMP)
-  ON CONFLICT(id) DO UPDATE SET
-    value = excluded.value,
-    updated_at = CURRENT_TIMESTAMP`;
-
 const LEGACY_KEY_PREFIX = 'key:';
+const BATCH_DELAY_MS = 25;
+
+const STATE_PATCH_SQL = 'UPDATE bot_auth\n' +
+  'SET value = json_patch(value, json(?)),\n' +
+  '    updated_at = CURRENT_TIMESTAMP\n' +
+  'WHERE id = ?';
+
+const STATE_UPSERT_SQL = 'INSERT INTO bot_auth (id, value, updated_at)\n' +
+  'VALUES (?, ?, CURRENT_TIMESTAMP)\n' +
+  'ON CONFLICT(id) DO UPDATE SET\n' +
+  '  value = excluded.value,\n' +
+  '  updated_at = CURRENT_TIMESTAMP';
 
 export function createSharedAuthStateLoader(load) {
   if (typeof load !== 'function') {
@@ -50,17 +55,15 @@ export async function useTursoAuthState(logger) {
 }
 
 /**
- * Keeps the complete Baileys authentication state in one Turso row.
+ * Keeps the complete Baileys authentication state in RAM after one database
+ * load. Normal key reads never query Turso.
  *
- * The old implementation stored creds and every Signal key as separate
- * database rows. This implementation loads the whole state once and serves
- * key reads from memory, while serializing complete-state snapshots back to
- * Turso. That removes the per-key network round trips during normal operation.
+ * Writes are persisted as JSON merge patches containing only changed fields.
+ * Multiple changes arriving close together are coalesced into one Turso batch,
+ * so the database receives the differences instead of a full auth snapshot.
  *
- * The legacy row format is read once for migration when auth_state does not
- * exist. Legacy rows are intentionally retained until the new state has been
- * persisted successfully, so a failed migration does not destroy the old
- * session.
+ * Legacy rows are loaded once for migration when auth_state does not exist.
+ * They are retained until the new state has been persisted successfully.
  */
 export async function createTursoAuthState(options) {
   return createSingleTursoAuthState(options);
@@ -120,30 +123,119 @@ export async function createSingleTursoAuthState({
     durationMs: Date.now() - loadStartedAt
   }, 'Estado de autenticação carregado do Turso.');
 
-  const persistSnapshot = serialized => writeQueue.enqueue(async () => {
+  let pendingChanges = new Map();
+  let pendingCreds = null;
+  let flushTimer = null;
+  let pendingResolvers = [];
+
+  const scheduleFlush = () => {
+    if (flushTimer) return;
+
+    flushTimer = setTimeout(() => {
+      flushTimer = null;
+      void flushPendingChanges();
+    }, BATCH_DELAY_MS);
+
+    flushTimer.unref?.();
+  };
+
+  const enqueueChanges = ({ changes = [], creds = undefined } = {}) => {
+    if (changes.length === 0 && creds === undefined) {
+      return Promise.resolve();
+    }
+
+    for (const change of changes) {
+      pendingChanges.set(change.key, change);
+    }
+
+    if (creds !== undefined) {
+      pendingCreds = serialize(creds);
+    }
+
+    const promise = new Promise((resolve, reject) => {
+      pendingResolvers.push({ resolve, reject });
+    });
+
+    scheduleFlush();
+    return promise;
+  };
+
+  const flushPendingChanges = async () => {
+    if (pendingChanges.size === 0 && pendingCreds === null) return;
+
+    const changes = pendingChanges;
+    const creds = pendingCreds;
+    const resolvers = pendingResolvers;
+
+    pendingChanges = new Map();
+    pendingCreds = null;
+    pendingResolvers = [];
+
+    const statements = [];
+
+    if (creds !== null) {
+      statements.push({
+        sql: STATE_PATCH_SQL,
+        args: [
+          JSON.stringify({ creds: JSON.parse(creds) }),
+          STATE_ID
+        ]
+      });
+    }
+
+    for (const change of changes.values()) {
+      const patch = {
+        keys: {
+          [change.type]: {
+            [change.id]: change.value === null
+              ? null
+              : JSON.parse(change.value)
+          }
+        }
+      };
+
+      statements.push({
+        sql: STATE_PATCH_SQL,
+        args: [JSON.stringify(patch), STATE_ID]
+      });
+    }
+
     const startedAt = Date.now();
 
     try {
-      await db.execute({
-        sql: STATE_UPSERT_SQL,
-        args: [STATE_ID, serialized]
+      await writeQueue.enqueue(async () => {
+        if (statements.length === 1) {
+          await db.execute(statements[0]);
+        } else {
+          await db.batch(statements, 'write');
+        }
       });
 
       logger?.debug({
-        operation: 'auth.state.save',
-        serializedBytes: Buffer.byteLength(serialized),
+        operation: 'auth.state.patch',
+        changedFields: statements.length,
+        serializedBytes: statements.reduce(
+          (total, statement) => total + Buffer.byteLength(statement.args[0]),
+          0
+        ),
         durationMs: Date.now() - startedAt
-      }, 'Estado completo do Baileys persistido.');
+      }, 'Alterações do estado do Baileys persistidas em lote.');
+
+      for (const resolver of resolvers) resolver.resolve();
     } catch (error) {
       logger?.error({
         err: error,
-        serializedBytes: Buffer.byteLength(serialized),
+        changedFields: statements.length,
         durationMs: Date.now() - startedAt
-      }, 'Falha ao persistir o estado completo do Baileys.');
+      }, 'Falha ao persistir alterações do estado do Baileys.');
 
-      throw error;
+      for (const resolver of resolvers) resolver.reject(error);
     }
-  });
+
+    if (pendingChanges.size > 0 || pendingCreds !== null) {
+      scheduleFlush();
+    }
+  };
 
   const keys = {
     async get(type, ids) {
@@ -173,6 +265,8 @@ export async function createSingleTursoAuthState({
     },
 
     async set(data) {
+      const changes = [];
+
       for (const [type, entries] of Object.entries(data)) {
         if (!state.keys[type]) state.keys[type] = {};
 
@@ -182,25 +276,44 @@ export async function createSingleTursoAuthState({
           } else {
             state.keys[type][id] = value;
           }
+
+          changes.push({
+            key: type + '\\u0000' + id,
+            type,
+            id,
+            value: value == null ? null : serialize(value)
+          });
         }
       }
 
-      const serialized = serialize(state);
-      return persistSnapshot(serialized);
+      return enqueueChanges({ changes });
     },
 
     async clear() {
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+
+      const pending = pendingResolvers;
+      pendingChanges = new Map();
+      pendingCreds = null;
+      pendingResolvers = [];
+
       return writeQueue.enqueue(async () => {
         await db.execute({
-          sql: `DELETE FROM bot_auth
-            WHERE id = ? OR id = ? OR id LIKE 'key:%'`,
+          sql: 'DELETE FROM bot_auth\n' +
+            'WHERE id = ? OR id = ? OR id LIKE \'key:%\'',
           args: [STATE_ID, LEGACY_CREDS_ID]
         });
 
         logger?.info({
           operation: 'auth.clear'
         }, 'Estado de autenticação do Baileys removido.');
-      });
+      }).then(
+        () => pending.forEach(({ resolve }) => resolve()),
+        error => pending.forEach(({ reject }) => reject(error))
+      );
     }
   };
 
@@ -208,15 +321,20 @@ export async function createSingleTursoAuthState({
     state: { creds: state.creds, keys },
 
     async saveCreds() {
-      return persistSnapshot(serialize(state));
+      return enqueueChanges({ creds: state.creds });
     },
 
     flushPendingWrites() {
-      return writeQueue.drain();
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+
+      return flushPendingChanges().then(() => writeQueue.drain());
     },
 
     get pendingWrites() {
-      return writeQueue.pending;
+      return writeQueue.pending + pendingResolvers.length;
     }
   };
 }
