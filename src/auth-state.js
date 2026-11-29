@@ -1,4 +1,3 @@
-import { getDatabase } from './database.js';
 import { createSerialWriteQueue } from './write-queue.js';
 
 const CREDS_UPSERT_SQL = `INSERT INTO bot_auth (id, value, updated_at)
@@ -14,13 +13,16 @@ const KEY_UPSERT_SQL = `INSERT INTO bot_auth (id, value, updated_at)
     updated_at = CURRENT_TIMESTAMP`;
 
 export async function useTursoAuthState(logger) {
-  const { BufferJSON, initAuthCreds, proto } = await import('@whiskeysockets/baileys');
+  const [baileys, database] = await Promise.all([
+    import('@whiskeysockets/baileys'),
+    import('./database.js')
+  ]);
 
   return createTursoAuthState({
-    db: getDatabase(),
-    BufferJSON,
-    initAuthCreds,
-    proto,
+    db: database.getDatabase(),
+    BufferJSON: baileys.BufferJSON,
+    initAuthCreds: baileys.initAuthCreds,
+    proto: baileys.proto,
     logger
   });
 }
