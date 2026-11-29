@@ -1,16 +1,15 @@
 import { createSerialWriteQueue } from './write-queue.js';
 
-const CREDS_UPSERT_SQL = `INSERT INTO bot_auth (id, value, updated_at)
-  VALUES ('creds', ?, CURRENT_TIMESTAMP)
-  ON CONFLICT(id) DO UPDATE SET
-    value = excluded.value,
-    updated_at = CURRENT_TIMESTAMP`;
+const STATE_ID = 'auth_state';
+const LEGACY_CREDS_ID = 'creds';
 
-const KEY_UPSERT_SQL = `INSERT INTO bot_auth (id, value, updated_at)
+const STATE_UPSERT_SQL = `INSERT INTO bot_auth (id, value, updated_at)
   VALUES (?, ?, CURRENT_TIMESTAMP)
   ON CONFLICT(id) DO UPDATE SET
     value = excluded.value,
     updated_at = CURRENT_TIMESTAMP`;
+
+const LEGACY_KEY_PREFIX = 'key:';
 
 export function createSharedAuthStateLoader(load) {
   if (typeof load !== 'function') {
@@ -41,7 +40,7 @@ export async function useTursoAuthState(logger) {
     import('./database.js')
   ]);
 
-  return createTursoAuthState({
+  return createSingleTursoAuthState({
     db: database.getDatabase(),
     BufferJSON: baileys.BufferJSON,
     initAuthCreds: baileys.initAuthCreds,
@@ -50,185 +49,162 @@ export async function useTursoAuthState(logger) {
   });
 }
 
-export async function createTursoAuthState({ db, BufferJSON, initAuthCreds, proto, logger }) {
+/**
+ * Keeps the complete Baileys authentication state in one Turso row.
+ *
+ * The old implementation stored creds and every Signal key as separate
+ * database rows. This implementation loads the whole state once and serves
+ * key reads from memory, while serializing complete-state snapshots back to
+ * Turso. That removes the per-key network round trips during normal operation.
+ *
+ * The legacy row format is read once for migration when auth_state does not
+ * exist. Legacy rows are intentionally retained until the new state has been
+ * persisted successfully, so a failed migration does not destroy the old
+ * session.
+ */
+export async function createSingleTursoAuthState({
+  db,
+  BufferJSON,
+  initAuthCreds,
+  proto,
+  logger
+}) {
   const writeQueue = createSerialWriteQueue();
   const serialize = value => JSON.stringify(value, BufferJSON.replacer);
   const deserialize = value => JSON.parse(value, BufferJSON.reviver);
 
   const loadStartedAt = Date.now();
-  const result = await db.execute({
-    sql: 'SELECT value FROM bot_auth WHERE id = ?',
-    args: ['creds']
-  });
+  const result = await db.execute('SELECT id, value FROM bot_auth');
 
-  const hasStoredCreds = result.rows.length > 0;
-  const creds = hasStoredCreds
-    ? deserialize(result.rows[0].value)
-    : initAuthCreds();
+  let state;
+  let migratedFromLegacy = false;
+
+  const storedState = result.rows.find(row => row.id === STATE_ID);
+
+  if (storedState) {
+    state = deserialize(storedState.value);
+  } else {
+    const legacyCreds = result.rows.find(row => row.id === LEGACY_CREDS_ID);
+    const creds = legacyCreds
+      ? deserialize(legacyCreds.value)
+      : initAuthCreds();
+
+    const keys = {};
+
+    for (const row of result.rows) {
+      if (!row.id.startsWith(LEGACY_KEY_PREFIX)) continue;
+
+      const [, type, id] = row.id.split(':');
+      if (!type || !id) continue;
+
+      if (!keys[type]) keys[type] = {};
+      keys[type][id] = deserialize(row.value);
+    }
+
+    state = { creds, keys };
+    migratedFromLegacy = Boolean(legacyCreds || Object.keys(keys).length);
+  }
+
+  if (!state || !state.creds || !state.keys) {
+    throw new Error('Stored Baileys auth state is invalid.');
+  }
 
   logger?.info({
     operation: 'auth.load',
-    storedCredentials: hasStoredCreds,
+    storedSingleState: Boolean(storedState),
+    migratedFromLegacy,
     durationMs: Date.now() - loadStartedAt
   }, 'Estado de autenticação carregado do Turso.');
+
+  const persistSnapshot = serialized => writeQueue.enqueue(async () => {
+    const startedAt = Date.now();
+
+    try {
+      await db.execute({
+        sql: STATE_UPSERT_SQL,
+        args: [STATE_ID, serialized]
+      });
+
+      logger?.debug({
+        operation: 'auth.state.save',
+        serializedBytes: Buffer.byteLength(serialized),
+        durationMs: Date.now() - startedAt
+      }, 'Estado completo do Baileys persistido.');
+    } catch (error) {
+      logger?.error({
+        err: error,
+        serializedBytes: Buffer.byteLength(serialized),
+        durationMs: Date.now() - startedAt
+      }, 'Falha ao persistir o estado completo do Baileys.');
+
+      throw error;
+    }
+  });
 
   const keys = {
     async get(type, ids) {
       if (!ids.length) return {};
 
-      const startedAt = Date.now();
-      try {
-        const placeholders = ids.map(() => '?').join(',');
-        const result = await db.execute({
-          sql: `SELECT id, value FROM bot_auth WHERE id IN (${placeholders})`,
-          args: ids.map(id => `key:${type}:${id}`)
-        });
+      const data = {};
 
-        const data = {};
-        for (const row of result.rows) {
-          const id = row.id.slice(`key:${type}:`.length);
-          let value = deserialize(row.value);
+      for (const id of ids) {
+        let value = state.keys[type]?.[id];
 
-          if (type === 'app-state-sync-key' && value) {
-            value = proto.Message.AppStateSyncKeyData.fromObject(value);
-          }
-
-          data[id] = value;
+        if (type === 'app-state-sync-key' && value) {
+          value = proto.Message.AppStateSyncKeyData.fromObject(value);
         }
 
-        logger?.debug({
-          operation: 'auth.keys.get',
-          keyType: type,
-          requestedCount: ids.length,
-          foundCount: result.rows.length,
-          durationMs: Date.now() - startedAt
-        }, 'Leitura de chaves do Baileys concluída.');
-
-        return data;
-      } catch (error) {
-        logger?.error({ err: error, keyType: type, requestedCount: ids.length }, 'Falha ao carregar chaves do Baileys.');
-        throw error;
+        data[id] = value;
       }
+
+      logger?.debug({
+        operation: 'auth.keys.get',
+        keyType: type,
+        requestedCount: ids.length,
+        foundCount: ids.filter(id => state.keys[type]?.[id] != null).length,
+        source: 'memory'
+      }, 'Leitura de chaves do Baileys concluída.');
+
+      return data;
     },
 
     async set(data) {
-      const statements = [];
-      const keyTypes = [];
-
       for (const [type, entries] of Object.entries(data)) {
-        const values = Object.entries(entries ?? {});
-        if (values.length === 0) continue;
+        if (!state.keys[type]) state.keys[type] = {};
 
-        keyTypes.push(type);
-        for (const [id, value] of values) {
-          const key = `key:${type}:${id}`;
-
+        for (const [id, value] of Object.entries(entries ?? {})) {
           if (value == null) {
-            statements.push({
-              sql: 'DELETE FROM bot_auth WHERE id = ?',
-              args: [key]
-            });
+            delete state.keys[type][id];
           } else {
-            statements.push({
-              sql: KEY_UPSERT_SQL,
-              args: [key, serialize(value)]
-            });
+            state.keys[type][id] = value;
           }
         }
       }
 
-      if (statements.length === 0) return;
-
-      const queuedAt = Date.now();
-      return writeQueue.enqueue(async () => {
-        const startedAt = Date.now();
-        let tx;
-
-        try {
-          tx = await db.transaction('write');
-          await tx.batch(statements);
-          await tx.commit();
-
-          logger?.debug({
-            operation: 'auth.keys.set',
-            keyTypes,
-            mutationCount: statements.length,
-            queueWaitMs: startedAt - queuedAt,
-            durationMs: Date.now() - startedAt
-          }, 'Alterações das chaves do Baileys persistidas.');
-        } catch (error) {
-          let rollbackError;
-          if (tx && !tx.closed) {
-            try {
-              await tx.rollback();
-            } catch (caughtRollbackError) {
-              rollbackError = caughtRollbackError;
-            }
-          }
-
-          logger?.error({
-            err: error,
-            rollbackErr: rollbackError,
-            keyTypes,
-            mutationCount: statements.length,
-            queueWaitMs: startedAt - queuedAt,
-            durationMs: Date.now() - startedAt
-          }, 'Falha ao persistir alterações das chaves do Baileys.');
-
-          throw error;
-        } finally {
-          tx?.close();
-        }
-      });
+      const serialized = serialize(state);
+      return persistSnapshot(serialized);
     },
 
     async clear() {
-      const queuedAt = Date.now();
       return writeQueue.enqueue(async () => {
-        const startedAt = Date.now();
-        try {
-          await db.execute("DELETE FROM bot_auth WHERE id LIKE 'key:%'");
-          logger?.info({
-            operation: 'auth.keys.clear',
-            queueWaitMs: startedAt - queuedAt,
-            durationMs: Date.now() - startedAt
-          }, 'Chaves do Baileys removidas do armazenamento.');
-        } catch (error) {
-          logger?.error({ err: error }, 'Falha ao limpar chaves do Baileys.');
-          throw error;
-        }
+        await db.execute({
+          sql: `DELETE FROM bot_auth
+            WHERE id = ? OR id = ? OR id LIKE 'key:%'`,
+          args: [STATE_ID, LEGACY_CREDS_ID]
+        });
+
+        logger?.info({
+          operation: 'auth.clear'
+        }, 'Estado de autenticação do Baileys removido.');
       });
     }
   };
 
   return {
-    state: { creds, keys },
+    state: { creds: state.creds, keys },
 
     async saveCreds() {
-      // Snapshot before enqueueing so each event persists the credentials
-      // as they existed when this save was requested.
-      const serialized = serialize(creds);
-      const queuedAt = Date.now();
-
-      return writeQueue.enqueue(async () => {
-        const startedAt = Date.now();
-        try {
-          await db.execute({
-            sql: CREDS_UPSERT_SQL,
-            args: [serialized]
-          });
-
-          logger?.debug({
-            operation: 'auth.creds.save',
-            serializedBytes: Buffer.byteLength(serialized),
-            queueWaitMs: startedAt - queuedAt,
-            durationMs: Date.now() - startedAt
-          }, 'Credenciais do Baileys persistidas.');
-        } catch (error) {
-          logger?.error({ err: error }, 'Falha ao salvar credenciais do Baileys.');
-          throw error;
-        }
-      });
+      return persistSnapshot(serialize(state));
     },
 
     flushPendingWrites() {
