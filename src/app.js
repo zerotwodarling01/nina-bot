@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import http from 'node:http';
 import { createInterface } from 'node:readline/promises';
 import makeWASocket, { DisconnectReason } from '@whiskeysockets/baileys';
