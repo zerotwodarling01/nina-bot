@@ -28,3 +28,7 @@ export function createSharedAuthStateLoader(load) {
 export function getAuthRecoveryAction(statusCode, loggedOutCode) {
   return statusCode === loggedOutCode ? 'reset' : 'reconnect';
 }
+
+export function isPairingReadyForPhoneCode(qr, registered) {
+  return !registered && typeof qr === 'string' && qr.length > 0;
+}
