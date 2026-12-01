@@ -58,6 +58,105 @@ export function patchBaileysPairingNotification(source) {
   return source.replace(match[0], `${match[0]}\n${guard}`);
 }
 
+
+export function patchBaileysPairingCodeRequest(source) {
+  const successMarker = 'Timed out waiting for pairing code response';
+  if (source.includes(successMarker)) return source;
+
+  const startMarker =
+    'const requestPairingCode = async (phoneNumber, customPairingCode) => {';
+  const endMarker = 'async function generatePairingKey() {';
+  const startCount = source.split(startMarker).length - 1;
+  const endCount = source.split(endMarker).length - 1;
+
+  if (startCount !== 1 || endCount !== 1) {
+    throw new Error(
+      `Expected one Baileys requestPairingCode and generatePairingKey boundary; found ${startCount} and ${endCount}. Refusing to patch.`
+    );
+  }
+
+  const start = source.indexOf(startMarker);
+  const end = source.indexOf(endMarker, start + startMarker.length);
+  if (end < 0) {
+    throw new Error('Baileys pairing-code function boundary is invalid. Refusing to patch.');
+  }
+
+  const functionStart = source.lastIndexOf('\\n', end);
+  const endAt = functionStart >= start ? functionStart : end;
+
+  const patchedFunction = [
+    'const requestPairingCode = async (phoneNumber, customPairingCode) => {',
+    '  const pairingCode = customPairingCode ?? bytesToCrockford(randomBytes(5));',
+    '  if (customPairingCode && customPairingCode?.length !== 8) {',
+    "    throw new Error('Custom pairing code must be exactly 8 chars');",
+    '  }',
+    '  authState.creds.pairingCode = pairingCode;',
+    "  const jid = jidEncode(phoneNumber, 's.whatsapp.net');",
+    '  try {',
+    '    const result = await query({',
+    "      tag: 'iq',",
+    '      attrs: {',
+    '        to: S_WHATSAPP_NET,',
+    "        type: 'set',",
+    "        id: generateMessageTag(),",
+    "        xmlns: 'md'",
+    '      },',
+    '      content: [',
+    '        {',
+    "          tag: 'link_code_companion_reg',",
+    '          attrs: {',
+    '            jid,',
+    "            stage: 'companion_hello',",
+    "            should_show_push_notification: 'true'",
+    '          },',
+    '          content: [',
+    '            {',
+    "              tag: 'link_code_pairing_wrapped_companion_ephemeral_pub',",
+    '              attrs: {},',
+    '              content: await generatePairingKey()',
+    '            },',
+    '            {',
+    "              tag: 'companion_server_auth_key_pub',",
+    '              attrs: {},',
+    '              content: authState.creds.noiseKey.public',
+    '            },',
+    '            {',
+    "              tag: 'companion_platform_id',",
+    '              attrs: {},',
+    '              content: getCompanionPlatformId(browser)',
+    '            },',
+    '            {',
+    "              tag: 'companion_platform_display',",
+    '              attrs: {},',
+    '              content: `${browser[1]} (${browser[0]})`',
+    '            },',
+    '            {',
+    "              tag: 'link_code_pairing_nonce',",
+    '              attrs: {},',
+    "              content: '0'",
+    '            }',
+    '          ]',
+    '        }',
+    '      ]',
+    '    });',
+    '    if (!result) {',
+    "      throw new Boom('Timed out waiting for pairing code response', { statusCode: DisconnectReason.timedOut });",
+    '    }',
+    '  } catch (error) {',
+    '    if (authState.creds.pairingCode === pairingCode) {',
+    '      authState.creds.pairingCode = undefined;',
+    '    }',
+    '    throw error;',
+    '  }',
+    "  authState.creds.me = { id: jid, name: '~' };",
+    "  ev.emit('creds.update', authState.creds);",
+    '  return pairingCode;',
+    '};'
+  ].join('\\n');
+
+  return source.slice(0, start) + patchedFunction + '\\n' + source.slice(endAt);
+}
+
 async function patchInstalledBaileys() {
   const packageRoot = new URL('../node_modules/@whiskeysockets/baileys/', import.meta.url);
   const packageMetadata = JSON.parse(
@@ -90,6 +189,17 @@ async function patchInstalledBaileys() {
     console.log('Baileys incomplete link-code notifications are safely ignored.');
   } else {
     console.log('Baileys incomplete link-code notification guard is already active.');
+  }
+
+  const socketUrl = new URL('lib/Socket/socket.js', packageRoot);
+  const socketSource = await readFile(socketUrl, 'utf8');
+  const patchedSocket = patchBaileysPairingCodeRequest(socketSource);
+
+  if (patchedSocket !== socketSource) {
+    await writeFile(socketUrl, patchedSocket, 'utf8');
+    console.log('Baileys pairing-code requests now wait for WhatsApp acknowledgement.');
+  } else {
+    console.log('Baileys pairing-code acknowledgement guard is already active.');
   }
 }
 
