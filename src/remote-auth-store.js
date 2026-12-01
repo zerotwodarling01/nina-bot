@@ -91,6 +91,14 @@ export class RemoteAuthStore {
     });
   }
 
+  reset() {
+    return this.enqueue(async () => {
+      await this.request('reset');
+      this.creds = null;
+      this.keyCache.clear();
+    });
+  }
+
   flushPendingWrites() {
     return this.writeQueue;
   }
