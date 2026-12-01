@@ -65,6 +65,7 @@ export class RemoteAuthStore {
   }
 
   async load() {
+    const store = this;
     const snapshot = await this.request('snapshot');
     this.creds = snapshot.creds ? parseStoredJson(snapshot.creds) : initAuthCreds();
     this.keyCache.clear();
@@ -77,7 +78,7 @@ export class RemoteAuthStore {
       state: { creds: this.creds, keys: this.keys },
       saveCreds: () => this.saveCreds(),
       flushPendingWrites: () => this.flushPendingWrites(),
-      get pendingWrites() { return this.pendingWrites; }
+      get pendingWrites() { return store.pendingWrites; }
     };
   }
 
