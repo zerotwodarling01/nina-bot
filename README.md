@@ -131,3 +131,12 @@ Resposta:
 - Se o Hostless reiniciar ou o processo encerrar, todo o conteúdo da RAM será perdido. O A10s deverá reenviar os dados necessários após reconectar.
 - O limite de cada mensagem WebSocket é 1 MiB.
 - Apenas uma conexão A10s fica ativa por vez. Uma conexão nova substitui a anterior.
+
+## Limites de segurança em memória
+
+- Armazenamento em RAM: até 1.000 chaves, 256 KiB por valor e 4 MiB no total.
+- Atualizações da mesma chave contabilizam apenas a diferença de tamanho.
+- Ao atingir qualquer limite, o servidor rejeita a gravação com `storage_limit_reached` ou `storage_value_too_large`; ele não apaga dados antigos automaticamente.
+- Pareamento: até 10 solicitações simultâneas. Novas solicitações recebem HTTP `429` com `too_many_pairing_requests`.
+- Mensagens recebidas de uma conexão A10s antiga são ignoradas depois que uma conexão mais nova assume o lugar.
+- Os limites são por processo e os dados continuam voláteis: reiniciar o servidor apaga o armazenamento em RAM.
