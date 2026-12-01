@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { WebSocket, WebSocketServer } from 'ws';
 import { RemoteAuthStore } from './remote-auth-store.js';
-import makeWASocket, { DisconnectReason, normalizeMessageContent, fetchLatestBaileysVersion } from '@whiskeysockets/baileys';
+import makeWASocket, { DisconnectReason, normalizeMessageContent, fetchLatestBaileysVersion, fetchLatestWaWebVersion } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import { createSharedAuthStateLoader } from './auth-state.js';
 
@@ -343,8 +343,14 @@ async function startWhatsApp() {
       if (shuttingDown) return;
 
       const { state, saveCreds } = authStateStore;
-      const { version, isLatest } = await fetchLatestBaileysVersion();
-      logger.info({ version, isLatest }, 'Versão do protocolo WhatsApp selecionada.');
+      // Em uma sessão ainda não registrada, usa a versão anunciada pelo próprio WhatsApp Web.
+      // fetchLatestBaileysVersion() pode retornar uma versão antiga no Baileys rc13,
+      // que permite gerar o código, mas faz o WhatsApp rejeitar o vínculo.
+      const versionInfo = state.creds.registered
+        ? await fetchLatestBaileysVersion()
+        : await fetchLatestWaWebVersion();
+      const { version, isLatest } = versionInfo;
+      logger.info({ version, isLatest, source: state.creds.registered ? 'baileys' : 'whatsapp-web' }, 'Versão do protocolo WhatsApp selecionada.');
 
       const sock = makeWASocket({
         auth: state,
