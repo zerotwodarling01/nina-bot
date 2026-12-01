@@ -1,6 +1,7 @@
 import http from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { WebSocket, WebSocketServer } from "ws";\nimport { startNinaBot, requestPairingCode } from "./bot.js";
+import { WebSocket, WebSocketServer } from "ws";
+import { startNinaBot, requestPairingCode } from "./bot.js";
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = "0.0.0.0";
@@ -371,7 +372,7 @@ const websocketServer = new WebSocketServer({
 server.on("upgrade", (request, socket, head) => {
   const pathname = new URL(request.url || "/", PUBLIC_BASE_URL).pathname;
   if (pathname !== "/a10s") {
-    socket.write("HTTP/1.1 404 Not Found\\r\\nConnection: close\\r\\n\\r\\n");
+    socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\\r\n\r\\n");
     socket.destroy();
     return;
   }
