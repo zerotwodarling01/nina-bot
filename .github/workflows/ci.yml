@@ -116,8 +116,81 @@ jobs:
           assert.equal(httpResponse.status, 200);
           assert.deepEqual(await httpResponse.json(), { ok: true, code: "ABCD-EFGH" });
 
+          function nextMessage() {
+            return new Promise((resolve, reject) => {
+              const onMessage = (data) => {
+                cleanup();
+                resolve(JSON.parse(data.toString()));
+              };
+              const onError = (error) => {
+                cleanup();
+                reject(error);
+              };
+              const cleanup = () => {
+                socket.off("message", onMessage);
+                socket.off("error", onError);
+              };
+              socket.once("message", onMessage);
+              socket.once("error", onError);
+            });
+          }
+
+          socket.send(JSON.stringify({ type: "storage:set", requestId: "store-1", key: "ci:test", value: { ok: true } }));
+          const stored = await nextMessage();
+          assert.equal(stored.type, "storage:stored");
+          assert.equal(stored.requestId, "store-1");
+
+          socket.send(JSON.stringify({ type: "storage:get", requestId: "store-2", key: "ci:test" }));
+          const fetched = await nextMessage();
+          assert.equal(fetched.type, "storage:value");
+          assert.equal(fetched.exists, true);
+          assert.deepEqual(fetched.value, { ok: true });
+
+          socket.send(JSON.stringify({ type: "storage:set", requestId: "store-large", key: "ci:large", value: "x".repeat(256 * 1024 + 1) }));
+          const tooLargeStorageValue = await nextMessage();
+          assert.equal(tooLargeStorageValue.type, "error");
+          assert.equal(tooLargeStorageValue.code, "storage_value_too_large");
+
+          socket.send(JSON.stringify({ type: "storage:delete", requestId: "store-3", key: "ci:test" }));
+          const deleted = await nextMessage();
+          assert.equal(deleted.type, "storage:deleted");
+          assert.equal(deleted.deleted, true);
+
+          const requestPairing = () => fetch("http://127.0.0.1:3187/api/pairing/request", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: "Bearer ci-panel-token"
+            },
+            body: JSON.stringify({ phoneNumber: "5598999999999" })
+          }).then(async (response) => ({ status: response.status, body: await response.json() }));
+
+          const concurrentHttpRequests = Array.from({ length: 10 }, requestPairing);
+          const concurrentPairingMessages = [];
+          for (let index = 0; index < 10; index += 1) {
+            const message = await nextMessage();
+            assert.equal(message.type, "pairing:request");
+            concurrentPairingMessages.push(message);
+          }
+
+          const overLimitResponse = await requestPairing();
+          assert.equal(overLimitResponse.status, 429);
+          assert.equal(overLimitResponse.body.error, "too_many_pairing_requests");
+
+          for (const message of concurrentPairingMessages) {
+            socket.send(JSON.stringify({
+              type: "pairing:error",
+              requestId: message.requestId,
+              code: "pairing_failed"
+            }));
+          }
+
+          const concurrentResults = await Promise.all(concurrentHttpRequests);
+          assert.equal(concurrentResults.length, 10);
+          assert.ok(concurrentResults.every((result) => result.status === 502 && result.body.error === "pairing_failed"));
+
           socket.close();
-          console.log("WebSocket authentication and pairing round-trip passed.");
+          console.log("WebSocket pairing, RAM storage limits, and concurrency tests passed.");
           NODE
 
           echo "HTTP and WebSocket smoke tests passed."
