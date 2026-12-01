@@ -1,7 +1,8 @@
 import makeWASocket, { BufferJSON, initAuthCreds, proto } from "@whiskeysockets/baileys";
 import pino from "pino";
 
-let activeSocket = null;\nlet activeCreds = null;
+let activeSocket = null;
+let activeCreds = null;
 
 function decode(value) {
   return JSON.parse(JSON.stringify(value), BufferJSON.reviver);
@@ -32,6 +33,8 @@ export async function startNinaBot({ snapshot, persistChanges }) {
   const restored = decode(snapshot || {});
   const creds = restored.creds || initAuthCreds();
   const keyData = restored.keys && typeof restored.keys === "object" ? restored.keys : {};
+  const logger = pino({ level: process.env.LOG_LEVEL || "silent" });
+  activeCreds = creds;
 
   const keys = {
     get: async (type, ids) => {
@@ -48,13 +51,15 @@ export async function startNinaBot({ snapshot, persistChanges }) {
     set: async (data) => {
       const changes = [];
       for (const [type, entries] of Object.entries(data || {})) {
-        if (!keyData[type]) keyData[type] = {};
         for (const [id, value] of Object.entries(entries || {})) {
           if (value == null) {
-            delete keyData[type][id];
-            if (Object.keys(keyData[type]).length === 0) delete keyData[type];
+            if (keyData[type]) {
+              delete keyData[type][id];
+              if (Object.keys(keyData[type]).length === 0) delete keyData[type];
+            }
             changes.push({ op: "delete", scope: "keys", type, id });
           } else {
+            if (!keyData[type]) keyData[type] = {};
             keyData[type][id] = value;
             changes.push({ op: "set", scope: "keys", type, id, value: encode(value) });
           }
@@ -68,59 +73,67 @@ export async function startNinaBot({ snapshot, persistChanges }) {
     await persistChanges([{ op: "set", scope: "creds", value: encode(creds) }]);
   }
 
-  const logger = pino({ level: process.env.LOG_LEVEL || "silent" });
-  const socket = makeWASocket({
-    auth: { creds, keys },
-    logger,
-    browser: ["Chrome", "Linux", "10.0.0"],
-    printQRInTerminal: false,
-    syncFullHistory: false,
-    markOnlineOnConnect: false
-  });
+  const buildSocket = () => {
+    const socket = makeWASocket({
+      auth: { creds, keys },
+      logger,
+      browser: ["Chrome", "Linux", "10.0.0"],
+      printQRInTerminal: false,
+      syncFullHistory: false,
+      markOnlineOnConnect: false
+    });
 
-  activeSocket = socket;
+    activeSocket = socket;
 
-  socket.ev.on("creds.update", (update) => {
-    Object.assign(creds, update);
-    void persistChanges([{ op: "set", scope: "creds", value: encode(creds) }])
-      .catch((error) => console.error("[Nina] Falha ao sincronizar credenciais com A10s:", error.message));
-  });
+    socket.ev.on("creds.update", (update) => {
+      Object.assign(creds, update);
+      void persistChanges([{ op: "set", scope: "creds", value: encode(creds) }])
+        .catch((error) => console.error("[Nina] Falha ao sincronizar credenciais com A10s:", error.message));
+    });
 
-  socket.ev.on("connection.update", ({ connection, lastDisconnect }) => {
-    if (connection === "open") console.log("[Nina] WhatsApp conectado.");
-    if (connection === "close") {
+    socket.ev.on("connection.update", ({ connection, lastDisconnect }) => {
+      if (connection === "open") console.log("[Nina] WhatsApp conectado.");
+      if (connection !== "close") return;
+
       console.log("[Nina] Conexão WhatsApp encerrada.");
       if (activeSocket === socket) activeSocket = null;
       const statusCode = lastDisconnect?.error?.output?.statusCode;
-      if (statusCode && statusCode !== 401) {
-        console.log("[Nina] O socket encerrou; reconexão depende da próxima inicialização.");
+      if (statusCode === 401) {
+        console.error("[Nina] Sessão desconectada. É necessário parear novamente.");
+        return;
       }
-    }
-  });
 
-  socket.ev.on("messages.upsert", async ({ messages, type }) => {
-    if (type !== "notify") return;
-    for (const message of messages || []) {
-      if (!message?.message || message.key?.fromMe || !message.key?.remoteJid) continue;
-      const command = extractText(message.message).trim().toLowerCase();
-      if (command !== ".ping") continue;
-      try {
-        await socket.sendMessage(message.key.remoteJid, { text: "Pong! 🩷" }, { quoted: message });
-      } catch (error) {
-        console.error("[Nina] Falha ao responder .ping:", error.message);
+      const retry = setTimeout(() => {
+        if (!activeSocket) buildSocket();
+      }, 3000);
+      retry.unref?.();
+    });
+
+    socket.ev.on("messages.upsert", async ({ messages, type }) => {
+      if (type !== "notify") return;
+      for (const message of messages || []) {
+        if (!message?.message || message.key?.fromMe || !message.key?.remoteJid) continue;
+        if (extractText(message.message).trim().toLowerCase() !== ".ping") continue;
+        try {
+          await socket.sendMessage(
+            message.key.remoteJid,
+            { text: "Pong! 🩷" },
+            { quoted: message }
+          );
+        } catch (error) {
+          console.error("[Nina] Falha ao responder .ping:", error.message);
+        }
       }
-    }
-  });
+    });
 
-  return socket;
+    return socket;
+  };
+
+  return buildSocket();
 }
 
 export async function requestPairingCode(phoneNumber) {
   if (!activeSocket) throw new Error("whatsapp_offline");
   if (activeCreds?.registered) throw new Error("already_registered");
   return activeSocket.requestPairingCode(phoneNumber);
-}
-
-export function getNinaSocket() {
-  return activeSocket;
 }
