@@ -132,6 +132,18 @@ test('fails closed when the link-code notification structure changes', () => {
   );
 });
 
+test('installed Baileys pairing-code method waits for WhatsApp IQ acknowledgement', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const packageRoot = new URL('../node_modules/@whiskeysockets/baileys/', import.meta.url);
+  const source = await readFile(
+    new URL('lib/Socket/socket.js', packageRoot),
+    'utf8'
+  );
+
+  assert.match(source, /Timed out waiting for pairing code response/);
+  assert.match(source, /const result = await query\\(/);
+}); 
+
 test('installed Baileys skips incomplete link-code registration notifications', async () => {
   const { readFile } = await import('node:fs/promises');
   const packageRoot = new URL('../node_modules/@whiskeysockets/baileys/', import.meta.url);
@@ -160,11 +172,11 @@ function makePairingCodeFixture(patchBaileysPairingCodeRequest, query) {
     "async function generatePairingKey() { return Buffer.alloc(32); }"
   ].join('\n');
   const patched = patchBaileysPairingCodeRequest(source);
-  const authState = { creds: { pairingEphemeralKeyPair: {} } };
+  const authState = { creds: { pairingEphemeralKeyPair: {}, noiseKey: { public: Buffer.alloc(32) } } };
   const events = [];
   const socket = new Function(
     'authState', 'ev', 'query', 'sendNode', 'jidEncode', 'generatePairingKey',
-    'S_WHATSAPP_NET', 'Boom', 'DisconnectReason', 'bytesToCrockford', 'randomBytes', 'generateMessageTag',
+    'S_WHATSAPP_NET', 'Boom', 'DisconnectReason', 'bytesToCrockford', 'randomBytes', 'generateMessageTag', 'getCompanionPlatformId', 'browser',
     patched + '\nreturn requestPairingCode;'
   )(
     authState,
@@ -180,7 +192,9 @@ function makePairingCodeFixture(patchBaileysPairingCodeRequest, query) {
     { timedOut: 408 },
     () => 'ABCDEFGH',
     () => Buffer.alloc(5),
-    () => 'pair-tag'
+    () => 'pair-tag',
+    () => '1',
+    ['Mac OS', 'Chrome', '14.4.1']
   );
   return { socket, authState, events };
 }
