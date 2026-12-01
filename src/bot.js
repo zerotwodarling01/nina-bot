@@ -42,7 +42,7 @@ export async function startNinaBot({ snapshot, persistChanges }) {
       for (const id of ids) {
         let value = keyData[type]?.[id];
         if (type === "app-state-sync-key" && value) {
-          value = proto.Message.AppStateSyncKeyData.fromObject(value);
+          value = proto.Message.AppStateSyncKeyData.create(value);
         }
         result[id] = value;
       }
