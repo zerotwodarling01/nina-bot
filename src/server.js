@@ -6,7 +6,6 @@ import { startNinaBot, requestPairingCode } from "./bot.js";
 const PORT = Number(process.env.PORT || 3000);
 const HOST = "0.0.0.0";
 const A10S_TOKEN = process.env.A10S_TOKEN;
-const PAIRING_ACCESS_TOKEN = process.env.PAIRING_ACCESS_TOKEN;
 const PUBLIC_BASE_URL = "https://nina-bot.hostless.app";
 const PAIRING_TIMEOUT_MS = 30_000;
 const MAX_BODY_BYTES = 2_048;
@@ -17,11 +16,6 @@ const MAX_STORAGE_TOTAL_BYTES = 4 * 1_024 * 1_024;
 
 if (!A10S_TOKEN) {
   console.error("[Nina] A10S_TOKEN não foi configurado.");
-  process.exit(1);
-}
-
-if (!PAIRING_ACCESS_TOKEN) {
-  console.error("[Nina] PAIRING_ACCESS_TOKEN não foi configurado.");
   process.exit(1);
 }
 
@@ -246,7 +240,7 @@ const server = http.createServer(async (request, response) => {
   }
 
   if (request.method === "POST" && pathname === "/api/pairing/request") {
-    if (!hasBearerToken(request, PAIRING_ACCESS_TOKEN)) {
+    if (!hasBearerToken(request, A10S_TOKEN)) {
       return sendJson(response, 401, { ok: false, error: "unauthorized" });
     }
 
