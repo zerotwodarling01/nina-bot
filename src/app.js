@@ -403,7 +403,7 @@ async function startWhatsApp() {
       });
 
       sock.ev.on('creds.update', () => {
-        saveCreds().catch(error => logger.error(error, 'Falha ao salvar credenciais no Turso'));
+        saveCreds().catch(error => logger.error(error, 'Falha ao salvar credenciais no armazenamento do A10s'));
       });
 
       sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
@@ -430,10 +430,18 @@ async function startWhatsApp() {
 
           const statusCode = lastDisconnect?.error?.output?.statusCode;
           const loggedOut = statusCode === DisconnectReason.loggedOut;
+          const registered = state.creds.registered === true;
 
-          logger.warn({ statusCode, loggedOut }, 'Conexão WhatsApp encerrada.');
+          logger.warn({
+            statusCode,
+            loggedOut,
+            registered,
+            disconnectError: lastDisconnect?.error?.message || null
+          }, 'Conexão WhatsApp encerrada.');
 
-          if (!loggedOut && !shuttingDown) {
+          // Uma sessão ainda não pareada não deve ter o armazenamento remoto apagado
+          // só porque o WhatsApp encerrou a tentativa inicial de conexão.
+          if ((!loggedOut || !registered) && !shuttingDown) {
             clearTimeout(reconnectTimer);
             reconnectTimer = setTimeout(() => {
               startWhatsApp().catch(error => logger.error(error, 'Falha ao reconectar'));
