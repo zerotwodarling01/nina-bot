@@ -67,4 +67,57 @@ jobs:
           too_large=$(curl --silent --max-time 5 --output /tmp/nina-too-large.json --write-out '%{http_code}' -X POST http://127.0.0.1:3187/api/pairing/request -H 'content-type: application/json' -H 'authorization: Bearer ci-panel-token' --data-binary @/tmp/nina-large-body.txt || true)
           test "$too_large" = "413"
 
-          echo "HTTP smoke tests passed."
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import WebSocket from "ws";
+
+          const socket = new WebSocket("ws://127.0.0.1:3187/a10s", {
+            headers: { authorization: "Bearer ci-a10s-token" }
+          });
+
+          const firstMessage = new Promise((resolve, reject) => {
+            socket.once("message", (data) => resolve(JSON.parse(data.toString())));
+            socket.once("error", reject);
+          });
+
+          await new Promise((resolve, reject) => {
+            socket.once("open", resolve);
+            socket.once("error", reject);
+          });
+
+          assert.deepEqual(await firstMessage, { type: "server:ready", protocol: 1 });
+
+          const pairingRequest = new Promise((resolve, reject) => {
+            socket.once("message", (data) => resolve(JSON.parse(data.toString())));
+            socket.once("error", reject);
+          });
+
+          const httpResponsePromise = fetch("http://127.0.0.1:3187/api/pairing/request", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: "Bearer ci-panel-token"
+            },
+            body: JSON.stringify({ phoneNumber: "5598999999999" })
+          });
+
+          const request = await pairingRequest;
+          assert.equal(request.type, "pairing:request");
+          assert.match(request.requestId, /^[0-9a-f-]{36}$/i);
+          assert.equal(request.phoneNumber, "5598999999999");
+
+          socket.send(JSON.stringify({
+            type: "pairing:result",
+            requestId: request.requestId,
+            code: "ABCD-EFGH"
+          }));
+
+          const httpResponse = await httpResponsePromise;
+          assert.equal(httpResponse.status, 200);
+          assert.deepEqual(await httpResponse.json(), { ok: true, code: "ABCD-EFGH" });
+
+          socket.close();
+          console.log("WebSocket authentication and pairing round-trip passed.");
+          NODE
+
+          echo "HTTP and WebSocket smoke tests passed."
