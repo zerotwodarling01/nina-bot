@@ -6,7 +6,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { RemoteAuthStore } from './remote-auth-store.js';
 import makeWASocket, { DisconnectReason, normalizeMessageContent, fetchLatestBaileysVersion, fetchLatestWaWebVersion } from '@whiskeysockets/baileys';
 import pino from 'pino';
-import { createSharedAuthStateLoader } from './auth-state.js';
+import { createSharedAuthStateLoader, getAuthRecoveryAction } from './auth-state.js';
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
 const initialHttpPort = Number(process.env.PORT || process.env.HTTP_PORT || 8080);
@@ -429,7 +429,8 @@ async function startWhatsApp() {
           pairingCode = null;
 
           const statusCode = lastDisconnect?.error?.output?.statusCode;
-          const loggedOut = statusCode === DisconnectReason.loggedOut;
+          const recoveryAction = getAuthRecoveryAction(statusCode, DisconnectReason.loggedOut);
+          const loggedOut = recoveryAction === 'reset';
           const registered = state.creds.registered === true;
 
           logger.warn({
@@ -441,12 +442,12 @@ async function startWhatsApp() {
 
           // Uma sessão ainda não pareada não deve ter o armazenamento remoto apagado
           // só porque o WhatsApp encerrou a tentativa inicial de conexão.
-          if ((!loggedOut || !registered) && !shuttingDown) {
+          if (recoveryAction === 'reconnect' && !shuttingDown) {
             clearTimeout(reconnectTimer);
             reconnectTimer = setTimeout(() => {
               startWhatsApp().catch(error => logger.error(error, 'Falha ao reconectar'));
             }, 5000);
-          } else if (loggedOut && !shuttingDown) {
+          } else if (recoveryAction === 'reset' && !shuttingDown) {
             connectionStatus = 'resetting_auth';
             pairingCode = null;
             pairingCodeGeneratedAt = null;
