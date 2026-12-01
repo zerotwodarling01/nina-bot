@@ -1,4 +1,4 @@
-import makeWASocket, { BufferJSON, initAuthCreds, proto } from "@whiskeysockets/baileys";
+import makeWASocket, { Browsers, BufferJSON, initAuthCreds, proto } from "@whiskeysockets/baileys";
 import pino from "pino";
 
 let activeSocket = null;
@@ -77,7 +77,7 @@ export async function startNinaBot({ snapshot, persistChanges }) {
     const socket = makeWASocket({
       auth: { creds, keys },
       logger,
-      browser: ["Chrome", "Linux", "10.0.0"],
+      browser: Browsers.macOS("Chrome"),
       printQRInTerminal: false,
       syncFullHistory: false,
       markOnlineOnConnect: false
