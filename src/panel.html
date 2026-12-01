@@ -43,7 +43,7 @@
     const codeText=document.getElementById('code');
     const statusText=document.getElementById('status');
     const dot=document.getElementById('dot');
-    const labels={starting:'Iniciando bot...',connecting:'Aguardando WhatsApp...',awaiting_pairing:'Aguardando número para pareamento',pairing_code_ready:'Código gerado. Aguardando confirmação no WhatsApp.',connected:'WhatsApp conectado ✓',disconnected:'WhatsApp desconectado',error:'Erro ao iniciar WhatsApp',pairing_code_error:'Falha ao gerar código'};
+    const labels={starting:'Iniciando bot...',connecting:'Aguardando WhatsApp...',awaiting_pairing:'Aguardando número para pareamento',resetting_auth:'Preparando uma nova sessão...',pairing_code_ready:'Código gerado. Aguardando confirmação no WhatsApp.',connected:'WhatsApp conectado ✓',disconnected:'WhatsApp desconectado',error:'Erro ao iniciar WhatsApp',pairing_code_error:'Falha ao gerar código'};
     async function refreshStatus(){
       try{
         const response=await fetch('/api/status',{cache:'no-store'});
