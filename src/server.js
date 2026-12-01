@@ -9,6 +9,10 @@ const PAIRING_ACCESS_TOKEN = process.env.PAIRING_ACCESS_TOKEN;
 const PUBLIC_BASE_URL = "https://nina-bot.hostless.app";
 const PAIRING_TIMEOUT_MS = 30_000;
 const MAX_BODY_BYTES = 2_048;
+const MAX_PENDING_PAIRINGS = 10;
+const MAX_STORAGE_ENTRIES = 1_000;
+const MAX_STORAGE_VALUE_BYTES = 256 * 1_024;
+const MAX_STORAGE_TOTAL_BYTES = 4 * 1_024 * 1_024;
 
 if (!A10S_TOKEN) {
   console.error("[Nina] A10S_TOKEN não foi configurado.");
@@ -26,6 +30,8 @@ if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
 }
 
 const memoryStore = new Map();
+const memoryStoreSizes = new Map();
+let memoryStoreTotalBytes = 0;
 const pendingPairings = new Map();
 let activeA10sSocket = null;
 const startedAt = Date.now();
@@ -85,9 +91,9 @@ function readJsonBody(request) {
   });
 }
 
-function settlePairing(requestId, error, result) {
+function settlePairing(requestId, error, result, sourceSocket = null) {
   const pending = pendingPairings.get(requestId);
-  if (!pending) return;
+  if (!pending || (sourceSocket && pending.socket !== sourceSocket)) return;
 
   clearTimeout(pending.timeout);
   pendingPairings.delete(requestId);
@@ -260,6 +266,10 @@ const server = http.createServer(async (request, response) => {
       return sendJson(response, 503, { ok: false, error: "a10s_offline" });
     }
 
+    if (pendingPairings.size >= MAX_PENDING_PAIRINGS) {
+      return sendJson(response, 429, { ok: false, error: "too_many_pairing_requests" });
+    }
+
     const websocket = activeA10sSocket;
     const requestId = randomUUID();
 
@@ -355,13 +365,13 @@ websocketServer.on("connection", (websocket) => {
         if (requestId) settlePairing(requestId, Object.assign(new Error("pairing_failed"), { code: "pairing_failed" }));
         return;
       }
-      settlePairing(requestId, null, { code: message.code });
+      settlePairing(requestId, null, { code: message.code }, websocket);
       return;
     }
 
     if (message.type === "pairing:error") {
       if (requestId) {
-        settlePairing(requestId, Object.assign(new Error("pairing_failed"), { code: "pairing_failed" }));
+        settlePairing(requestId, Object.assign(new Error("pairing_failed"), { code: "pairing_failed" }), null, websocket);
       }
       return;
     }
@@ -371,7 +381,40 @@ websocketServer.on("connection", (websocket) => {
         websocket.send(JSON.stringify({ type: "error", code: "invalid_key", requestId }));
         return;
       }
+      let serializedValue;
+      try {
+        serializedValue = JSON.stringify(message.value);
+      } catch {
+        websocket.send(JSON.stringify({ type: "error", code: "invalid_value", requestId }));
+        return;
+      }
+
+      if (serializedValue === undefined) {
+        websocket.send(JSON.stringify({ type: "error", code: "invalid_value", requestId }));
+        return;
+      }
+
+      const valueBytes = Buffer.byteLength(serializedValue, "utf8");
+      if (valueBytes > MAX_STORAGE_VALUE_BYTES) {
+        websocket.send(JSON.stringify({ type: "error", code: "storage_value_too_large", requestId }));
+        return;
+      }
+
+      const previousSize = memoryStoreSizes.get(message.key) || 0;
+      const isNewKey = !memoryStore.has(message.key);
+      if (isNewKey && memoryStore.size >= MAX_STORAGE_ENTRIES) {
+        websocket.send(JSON.stringify({ type: "error", code: "storage_limit_reached", requestId }));
+        return;
+      }
+
+      if (memoryStoreTotalBytes - previousSize + valueBytes > MAX_STORAGE_TOTAL_BYTES) {
+        websocket.send(JSON.stringify({ type: "error", code: "storage_limit_reached", requestId }));
+        return;
+      }
+
       memoryStore.set(message.key, message.value);
+      memoryStoreSizes.set(message.key, valueBytes);
+      memoryStoreTotalBytes += valueBytes - previousSize;
       websocket.send(JSON.stringify({ type: "storage:stored", key: message.key, requestId }));
       return;
     }
@@ -398,6 +441,10 @@ websocketServer.on("connection", (websocket) => {
         return;
       }
       const deleted = memoryStore.delete(message.key);
+      if (deleted) {
+        memoryStoreTotalBytes -= memoryStoreSizes.get(message.key) || 0;
+        memoryStoreSizes.delete(message.key);
+      }
       websocket.send(JSON.stringify({ type: "storage:deleted", key: message.key, deleted, requestId }));
       return;
     }
