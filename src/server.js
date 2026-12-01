@@ -192,7 +192,8 @@ const loginPage = String.raw`<!doctype html>
             unauthorized: "Token de acesso inválido.",
             a10s_offline: "O A10s está desconectado do servidor.",
             pairing_timeout: "O A10s não respondeu a tempo. Tente novamente.",
-            pairing_failed: "Não foi possível gerar o código de pareamento."
+            pairing_failed: "Não foi possível gerar o código de pareamento.",
+            too_many_pairing_requests: "Muitas solicitações simultâneas. Aguarde um pouco e tente novamente."
           };
           throw new Error(messages[result.error] || "Falha ao solicitar o código.");
         }
@@ -344,6 +345,8 @@ websocketServer.on("connection", (websocket) => {
   websocket.send(JSON.stringify({ type: "server:ready", protocol: 1 }));
 
   websocket.on("message", (rawMessage) => {
+    if (activeA10sSocket !== websocket) return;
+
     let message;
 
     try {
@@ -362,7 +365,7 @@ websocketServer.on("connection", (websocket) => {
 
     if (message.type === "pairing:result") {
       if (!requestId || typeof message.code !== "string" || !/^[A-Z0-9-]{4,16}$/i.test(message.code)) {
-        if (requestId) settlePairing(requestId, Object.assign(new Error("pairing_failed"), { code: "pairing_failed" }));
+        if (requestId) settlePairing(requestId, Object.assign(new Error("pairing_failed"), { code: "pairing_failed" }), null, websocket);
         return;
       }
       settlePairing(requestId, null, { code: message.code }, websocket);
