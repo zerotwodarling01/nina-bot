@@ -15,7 +15,7 @@ Configure estas variáveis no ambiente do Hostless:
 - `PAIRING_ACCESS_TOKEN`: segredo separado usado para entrar no painel web.
 - `PORT`: fornecida pelo Hostless.
 
-Não coloque nenhum desses tokens no código, no GitHub ou em URLs. O painel pede o `PAIRING_ACCESS_TOKEN) no formulário e o envia no cabeçalho Authorization.
+Não coloque nenhum desses tokens no código, no GitHub ou em URLs. O painel pede o `PAIRING_ACCESS_TOKEN` no formulário e o envia no cabeçalho Authorization.
 
 ## Painel web
 
@@ -88,7 +88,7 @@ Falha:
       "code": "pairing_failed"
     }
 
-O servidor aguarda até 30 segundos. Se o A10s desconectar, for substituído ou não responder dentro do prazo, a solicitação HTTP termina com erro. O A10s não deve enviar o `A10S_TOKEN) ou o `PAIRING_ACCESS_TOKEN) nas mensagens.
+O servidor aguarda até 30 segundos. Se o A10s desconectar, for substituído ou não responder dentro do prazo, a solicitação HTTP termina com erro. O A10s não deve enviar o `A10S_TOKEN` ou o `PAIRING_ACCESS_TOKEN` nas mensagens.
 
 Ao conectar, o servidor envia:
 
