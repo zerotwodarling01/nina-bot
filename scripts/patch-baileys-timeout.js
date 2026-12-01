@@ -9,7 +9,7 @@ const PAIRING_NOTIFICATION_GUARD =
   'link_code_companion_reg notification without pairing data, skipping';
 
 export function patchBaileysUploadTimeout(source) {
-  const declarationPattern = /((?:export\\s+)?const\\s+UPLOAD_TIMEOUT\\s*=\\s*)(\\d+)\\b/g;
+  const declarationPattern = /((?:export\s+)?const\s+UPLOAD_TIMEOUT\s*=\s*)(\d+)\b/g;
   const matches = [...source.matchAll(declarationPattern)];
 
   if (matches.length !== 1) {
@@ -37,7 +37,7 @@ export function patchBaileysPairingNotification(source) {
   if (source.includes(PAIRING_NOTIFICATION_GUARD)) return source;
 
   const handlerPattern =
-    /(case 'link_code_companion_reg':\\s*const linkCodeCompanionReg = getBinaryNodeChild\\(node, 'link_code_companion_reg'\\);)/g;
+    /(case 'link_code_companion_reg':\s*const linkCodeCompanionReg = getBinaryNodeChild\(node, 'link_code_companion_reg'\);)/g;
   const matches = [...source.matchAll(handlerPattern)];
 
   if (matches.length !== 1) {
@@ -47,15 +47,15 @@ export function patchBaileysPairingNotification(source) {
   }
 
   const match = matches[0];
-  const indentation = match[0].match(/\\n([ \\t]*)const linkCodeCompanionReg/)?.[1] ?? '';
+  const indentation = match[0].match(/\n([ \t]*)const linkCodeCompanionReg/)?.[1] ?? '';
   const guard = [
     `${indentation}if (!getBinaryNodeChildBuffer(linkCodeCompanionReg, 'primary_identity_pub')) {`,
     `${indentation}  logger.debug({ node }, '${PAIRING_NOTIFICATION_GUARD}');`,
     `${indentation}  break;`,
     `${indentation}}`
-  ].join('\\n');
+  ].join('\n');
 
-  return source.replace(match[0], `${match[0]}\\n${guard}`);
+  return source.replace(match[0], `${match[0]}\n${guard}`);
 }
 
 async function patchInstalledBaileys() {
