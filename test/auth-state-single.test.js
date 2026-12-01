@@ -3,6 +3,14 @@ import assert from 'node:assert/strict';
 import * as authState from '../src/auth-state.js';
 import { createSharedAuthStateLoader } from '../src/auth-state.js';
 
+test('phone-code pairing waits for Baileys pair-device readiness', () => {
+  assert.equal(typeof authState.isPairingReadyForPhoneCode, 'function');
+  assert.equal(authState.isPairingReadyForPhoneCode(undefined, false), false);
+  assert.equal(authState.isPairingReadyForPhoneCode('', false), false);
+  assert.equal(authState.isPairingReadyForPhoneCode('qr-payload', false), true);
+  assert.equal(authState.isPairingReadyForPhoneCode('qr-payload', true), false);
+});
+
 test('loggedOut requires fresh auth even when the session was not registered', () => {
   assert.equal(typeof authState.getAuthRecoveryAction, 'function');
   assert.equal(authState.getAuthRecoveryAction(401, 401), 'reset');
