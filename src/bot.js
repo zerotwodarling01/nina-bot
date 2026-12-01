@@ -1,7 +1,7 @@
 import makeWASocket, { BufferJSON, initAuthCreds, proto } from "@whiskeysockets/baileys";
 import pino from "pino";
 
-let activeSocket = null;
+let activeSocket = null;\nlet activeCreds = null;
 
 function decode(value) {
   return JSON.parse(JSON.stringify(value), BufferJSON.reviver);
@@ -117,7 +117,7 @@ export async function startNinaBot({ snapshot, persistChanges }) {
 
 export async function requestPairingCode(phoneNumber) {
   if (!activeSocket) throw new Error("whatsapp_offline");
-  if (activeSocket.authState?.creds?.registered) throw new Error("already_registered");
+  if (activeCreds?.registered) throw new Error("already_registered");
   return activeSocket.requestPairingCode(phoneNumber);
 }
 
