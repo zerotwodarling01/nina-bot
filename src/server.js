@@ -33,7 +33,11 @@ if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
 const memoryStore = new Map();
 const memoryStoreSizes = new Map();
 let memoryStoreTotalBytes = 0;
-const pendingPairings = new Map();\nconst pendingStorageWrites = new Map();\nlet authSnapshot = null;\nlet storageRevision = 0;\nlet botStarted = false;\nlet storageWriteQueue = Promise.resolve();
+const pendingStorageWrites = new Map();
+let authSnapshot = null;
+let storageRevision = 0;
+let botStarted = false;
+let storageWriteQueue = Promise.resolve();
 let activeA10sSocket = null;
 const startedAt = Date.now();
 
