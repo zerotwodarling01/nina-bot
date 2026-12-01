@@ -57,4 +57,14 @@ jobs:
           offline=$(curl --silent --output /tmp/nina-offline.json --write-out '%{http_code}' -X POST http://127.0.0.1:3187/api/pairing/request -H 'content-type: application/json' -H 'authorization: Bearer ci-panel-token' --data '{"phoneNumber":"5598999999999"}')
           test "$offline" = "503"
 
+          invalid_json=$(curl --silent --output /tmp/nina-invalid-json.json --write-out '%{http_code}' -X POST http://127.0.0.1:3187/api/pairing/request -H 'content-type: application/json' -H 'authorization: Bearer ci-panel-token' --data '{')
+          test "$invalid_json" = "400"
+
+          null_payload=$(curl --silent --output /tmp/nina-null.json --write-out '%{http_code}' -X POST http://127.0.0.1:3187/api/pairing/request -H 'content-type: application/json' -H 'authorization: Bearer ci-panel-token' --data 'null' || true)
+          test "$null_payload" = "400"
+
+          head -c 3000 /dev/zero | tr '\\0' 'a' > /tmp/nina-large-body.txt
+          too_large=$(curl --silent --max-time 5 --output /tmp/nina-too-large.json --write-out '%{http_code}' -X POST http://127.0.0.1:3187/api/pairing/request -H 'content-type: application/json' -H 'authorization: Bearer ci-panel-token' --data-binary @/tmp/nina-large-body.txt || true)
+          test "$too_large" = "413"
+
           echo "HTTP smoke tests passed."
