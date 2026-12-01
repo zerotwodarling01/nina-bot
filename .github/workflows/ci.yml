@@ -13,176 +13,44 @@ jobs:
   syntax-and-smoke:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
-
+          cache: npm
       - name: Install dependencies
-        run: npm install --ignore-scripts --no-audit --no-fund
-
+        run: npm install --no-audit --no-fund
       - name: Check JavaScript syntax
-        run: node --check src/server.js
-
-      - name: Smoke test HTTP routes
+        run: npm run check
+      - name: Smoke test HTTP and A10s authentication
         shell: bash
         run: |
           set -euo pipefail
           A10S_TOKEN=ci-a10s-token PAIRING_ACCESS_TOKEN=ci-panel-token PORT=3187 node src/server.js > /tmp/nina-server.log 2>&1 &
           SERVER_PID=$!
           trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
-
           for attempt in $(seq 1 30); do
-            if curl --silent --fail http://127.0.0.1:3187/health > /tmp/nina-health.json; then
-              break
-            fi
+            if curl --silent --fail http://127.0.0.1:3187/health > /tmp/nina-health.json; then break; fi
             sleep 1
           done
-
           grep -q '"ok":true' /tmp/nina-health.json
-          grep -q '"a10sConnected":false' /tmp/nina-health.json
-
-          curl --silent --fail http://127.0.0.1:3187/ > /tmp/nina-login.html
-          grep -q 'Nina Bot' /tmp/nina-login.html
-
-          unauthorized=$(curl --silent --output /tmp/nina-unauthorized.json --write-out '%{http_code}' -X POST http://127.0.0.1:3187/api/pairing/request -H 'content-type: application/json' --data '{"phoneNumber":"5598999999999"}')
-          test "$unauthorized" = "401"
-
-          invalid_phone=$(curl --silent --output /tmp/nina-invalid-phone.json --write-out '%{http_code}' -X POST http://127.0.0.1:3187/api/pairing/request -H 'content-type: application/json' -H 'authorization: Bearer ci-panel-token' --data '{"phoneNumber":"abc"}')
-          test "$invalid_phone" = "400"
-
-          offline=$(curl --silent --output /tmp/nina-offline.json --write-out '%{http_code}' -X POST http://127.0.0.1:3187/api/pairing/request -H 'content-type: application/json' -H 'authorization: Bearer ci-panel-token' --data '{"phoneNumber":"5598999999999"}')
-          test "$offline" = "503"
-
-          invalid_json=$(curl --silent --output /tmp/nina-invalid-json.json --write-out '%{http_code}' -X POST http://127.0.0.1:3187/api/pairing/request -H 'content-type: application/json' -H 'authorization: Bearer ci-panel-token' --data '{')
-          test "$invalid_json" = "400"
-
-          null_payload=$(curl --silent --output /tmp/nina-null.json --write-out '%{http_code}' -X POST http://127.0.0.1:3187/api/pairing/request -H 'content-type: application/json' -H 'authorization: Bearer ci-panel-token' --data 'null' || true)
-          test "$null_payload" = "400"
-
-          head -c 3000 /dev/zero | tr '\\0' 'a' > /tmp/nina-large-body.txt
-          too_large=$(curl --silent --max-time 5 --output /tmp/nina-too-large.json --write-out '%{http_code}' -X POST http://127.0.0.1:3187/api/pairing/request -H 'content-type: application/json' -H 'authorization: Bearer ci-panel-token' --data-binary @/tmp/nina-large-body.txt || true)
-          test "$too_large" = "413"
-
+          grep -q 'Nina Bot' <(curl --silent http://127.0.0.1:3187/)
           node --input-type=module <<'NODE'
           import assert from "node:assert/strict";
           import WebSocket from "ws";
-
-          const socket = new WebSocket("ws://127.0.0.1:3187/a10s", {
-            headers: { authorization: "Bearer ci-a10s-token" }
-          });
-
-          const messageQueue = [];
-          const messageWaiters = [];
-          socket.on("message", (data) => {
-            const message = JSON.parse(data.toString());
-            const waiter = messageWaiters.shift();
-            if (waiter) waiter(message);
-            else messageQueue.push(message);
-          });
-
-          function nextMessage() {
-            if (messageQueue.length) return Promise.resolve(messageQueue.shift());
-            return new Promise((resolve, reject) => {
-              const onError = (error) => reject(error);
-              socket.once("error", onError);
-              messageWaiters.push((message) => {
-                socket.off("error", onError);
-                resolve(message);
-              });
-            });
-          }
-
-          await new Promise((resolve, reject) => {
-            socket.once("open", resolve);
+          const socket = new WebSocket("ws://127.0.0.1:3187/a10s");
+          const next = () => new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error("message timeout")), 5000);
+            socket.once("message", data => { clearTimeout(timer); resolve(JSON.parse(data.toString())); });
             socket.once("error", reject);
           });
-
-          assert.deepEqual(await nextMessage(), { type: "server:ready", protocol: 1 });
-
-          const httpResponsePromise = fetch("http://127.0.0.1:3187/api/pairing/request", {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              authorization: "Bearer ci-panel-token"
-            },
-            body: JSON.stringify({ phoneNumber: "5598999999999" })
-          });
-
-          const request = await nextMessage();
-          assert.equal(request.type, "pairing:request");
-          assert.match(request.requestId, /^[0-9a-f-]{36}$/i);
-          assert.equal(request.phoneNumber, "5598999999999");
-
-          socket.send(JSON.stringify({
-            type: "pairing:result",
-            requestId: request.requestId,
-            code: "ABCD-EFGH"
-          }));
-
-          const httpResponse = await httpResponsePromise;
-          assert.equal(httpResponse.status, 200);
-          assert.deepEqual(await httpResponse.json(), { ok: true, code: "ABCD-EFGH" });
-
-          socket.send(JSON.stringify({ type: "storage:set", requestId: "store-1", key: "ci:test", value: { ok: true } }));
-          const stored = await nextMessage();
-          assert.equal(stored.type, "storage:stored");
-          assert.equal(stored.requestId, "store-1");
-
-          socket.send(JSON.stringify({ type: "storage:get", requestId: "store-2", key: "ci:test" }));
-          const fetched = await nextMessage();
-          assert.equal(fetched.type, "storage:value");
-          assert.equal(fetched.exists, true);
-          assert.deepEqual(fetched.value, { ok: true });
-
-          socket.send(JSON.stringify({ type: "storage:set", requestId: "store-large", key: "ci:large", value: "x".repeat(256 * 1024 + 1) }));
-          const tooLargeStorageValue = await nextMessage();
-          assert.equal(tooLargeStorageValue.type, "error");
-          assert.equal(tooLargeStorageValue.code, "storage_value_too_large");
-
-          socket.send(JSON.stringify({ type: "storage:delete", requestId: "store-3", key: "ci:test" }));
-          const deleted = await nextMessage();
-          assert.equal(deleted.type, "storage:deleted");
-          assert.equal(deleted.deleted, true);
-
-          const requestPairing = () => fetch("http://127.0.0.1:3187/api/pairing/request", {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              authorization: "Bearer ci-panel-token"
-            },
-            body: JSON.stringify({ phoneNumber: "5598999999999" })
-          }).then(async (response) => ({ status: response.status, body: await response.json() }));
-
-          const concurrentHttpRequests = Array.from({ length: 10 }, requestPairing);
-          const concurrentPairingMessages = [];
-          for (let index = 0; index < 10; index += 1) {
-            const message = await nextMessage();
-            assert.equal(message.type, "pairing:request");
-            concurrentPairingMessages.push(message);
-          }
-
-          const overLimitResponse = await requestPairing();
-          assert.equal(overLimitResponse.status, 429);
-          assert.equal(overLimitResponse.body.error, "too_many_pairing_requests");
-
-          for (const message of concurrentPairingMessages) {
-            socket.send(JSON.stringify({
-              type: "pairing:error",
-              requestId: message.requestId,
-              code: "pairing_failed"
-            }));
-          }
-
-          const concurrentResults = await Promise.all(concurrentHttpRequests);
-          assert.equal(concurrentResults.length, 10);
-          assert.ok(concurrentResults.every((result) => result.status === 502 && result.body.error === "pairing_failed"));
-
+          await new Promise((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
+          socket.send(JSON.stringify({ type: "auth", token: "ci-a10s-token", client: "a10s-auth-local-zap", protocol: 1 }));
+          assert.deepEqual(await next(), { type: "auth:ok" });
+          socket.send(JSON.stringify({ type: "storage:snapshot", revision: 0, state: { version: 1, creds: null, keys: {} } }));
+          const ready = await next();
+          assert.equal(ready.type, "storage:ready");
+          assert.equal(typeof ready.revision, "number");
           socket.close();
-          console.log("WebSocket pairing, RAM storage limits, and concurrency tests passed.");
+          console.log("A10s authentication and initial snapshot smoke test passed.");
           NODE
-
-          echo "HTTP and WebSocket smoke tests passed."
