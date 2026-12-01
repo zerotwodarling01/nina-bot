@@ -400,7 +400,7 @@ async function startWhatsApp() {
         saveCreds().catch(error => logger.error(error, 'Falha ao salvar credenciais no Turso'));
       });
 
-      sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
+      sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
         // Pairing-code login does not require a QR event. Baileys emits
         // connection='connecting' when its socket is ready to begin pairing.
         if (connection === 'connecting' && !state.creds.registered) {
@@ -409,10 +409,6 @@ async function startWhatsApp() {
           logger.info('WhatsApp pronto para gerar código de pareamento.');
         }
 
-        if (qr && !state.creds.registered && !pairingReady) {
-          pairingReady = true;
-          if (connectionStatus === 'connecting') connectionStatus = 'awaiting_pairing';
-        }
 
         if (connection === 'open') {
           connectionStatus = 'connected';
