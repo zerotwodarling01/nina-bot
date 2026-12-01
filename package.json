@@ -17,6 +17,7 @@
     "@libsql/client": "^0.18.0",
     "@whiskeysockets/baileys": "7.0.0-rc13",
     "dotenv": "^16.4.7",
-    "pino": "^9.6.0"
+    "pino": "^9.6.0",
+    "ws": "^8.18.3"
   }
 }
