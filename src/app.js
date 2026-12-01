@@ -428,8 +428,34 @@ async function startWhatsApp() {
             reconnectTimer = setTimeout(() => {
               startWhatsApp().catch(error => logger.error(error, 'Falha ao reconectar'));
             }, 5000);
-          } else if (loggedOut) {
-            logger.error('Sessão desconectada pelo WhatsApp. Será necessário parear novamente.');
+          } else if (loggedOut && !shuttingDown) {
+            connectionStatus = 'resetting_auth';
+            pairingCode = null;
+            pairingCodeGeneratedAt = null;
+            logger.warn('WhatsApp encerrou a sessão. Limpando somente a autenticação antiga para permitir novo pareamento.');
+
+            clearTimeout(reconnectTimer);
+            reconnectTimer = setTimeout(async () => {
+              reconnectTimer = null;
+              try {
+                await authStateStore?.flushPendingWrites?.();
+                await remoteStore.reset();
+                authStateStore = null;
+                authStoreReady = false;
+                getAuthState.reset();
+                socket = null;
+                await startWhatsApp();
+              } catch (error) {
+                connectionStatus = 'error';
+                logger.error(error, 'Falha ao preparar uma sessão limpa para novo pareamento');
+                if (!shuttingDown) {
+                  reconnectTimer = setTimeout(() => {
+                    reconnectTimer = null;
+                    startWhatsApp().catch(err => logger.error(err, 'Falha ao reiniciar após limpar autenticação'));
+                  }, 10000);
+                }
+              }
+            }, 1000);
           }
         }
       });
