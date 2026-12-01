@@ -195,7 +195,8 @@ const loginPage = String.raw`<!doctype html>
         if (!response.ok) {
           const messages = {
             unauthorized: "Token de acesso inválido.",
-            a10s_offline: "O A10s está desconectado do servidor.",\n            whatsapp_offline: "O WhatsApp ainda não está pronto. Aguarde a conexão com o A10s.",
+            a10s_offline: "O A10s está desconectado do servidor.",
+            whatsapp_offline: "O WhatsApp ainda não está pronto. Aguarde a conexão com o A10s.",
             pairing_timeout: "O A10s não respondeu a tempo. Tente novamente.",
             pairing_failed: "Não foi possível gerar o código de pareamento.",
             too_many_pairing_requests: "Muitas solicitações simultâneas. Aguarde um pouco e tente novamente."
