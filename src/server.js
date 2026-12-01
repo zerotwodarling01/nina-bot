@@ -154,9 +154,9 @@ const loginPage = String.raw\`<!doctype html>
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const token = document.getElementById("access-token").value.trim();
-      const phoneNumber = document.getElementById("phone").value.replace(/\\D/g, "");
+      const phoneNumber = document.getElementById("phone").value.replace(/\D/g, "");
 
-      if (!/^\\d{8,15}$/.test(phoneNumber)) {
+      if (!/^\d{8,15}$/.test(phoneNumber)) {
         showStatus("Informe o número com DDI e DDD, usando somente números.", "error");
         return;
       }
