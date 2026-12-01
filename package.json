@@ -4,7 +4,16 @@
   "private": true,
   "type": "module",
   "description": "Nina Bot server and in-memory A10s connection",
-  "engines": { "node": ">=20" },
-  "scripts": { "start": "node src/server.js" },
-  "dependencies": { "ws": "^8.18.3" }
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "check": "node --check src/server.js && node --check src/bot.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.3",
+    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "pino": "^9.6.0"
+  }
 }
