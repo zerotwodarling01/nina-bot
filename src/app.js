@@ -1,15 +1,22 @@
 import 'dotenv/config';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { WebSocket, WebSocketServer } from 'ws';
+import { RemoteAuthStore } from './remote-auth-store.js';
 import makeWASocket, { DisconnectReason, normalizeMessageContent, fetchLatestBaileysVersion } from '@whiskeysockets/baileys';
 import pino from 'pino';
-import { connectDatabase } from './database.js';
-import { createSharedAuthStateLoader, useTursoAuthState } from './auth-state.js';
+import { createSharedAuthStateLoader } from './auth-state.js';
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
 const initialHttpPort = Number(process.env.PORT || process.env.HTTP_PORT || 8080);
 const pairingAccessToken = process.env.PAIRING_ACCESS_TOKEN || '';
+const A10S_TOKEN = process.env.A10S_TOKEN || '';
+const WS_PATH = process.env.WS_PATH || '/storage';
+
+if (A10S_TOKEN.length < 24) {
+  throw new Error('Configure A10S_TOKEN com pelo menos 24 caracteres no servidor da Nina.');
+}
 
 let socket;
 let reconnectTimer;
@@ -19,7 +26,60 @@ let startPromise = null;
 let shutdownPromise = null;
 let shuttingDown = false;
 
-const getAuthState = createSharedAuthStateLoader(() => useTursoAuthState(logger));
+const pendingRequests = new Map();
+const agentWaiters = [];
+let activeAgent = null;
+
+function tokenMatches(received) {
+  if (typeof received !== 'string') return false;
+  const expected = Buffer.from(A10S_TOKEN);
+  const actual = Buffer.from(received);
+  return expected.length === actual.length && timingSafeEqual(expected, actual);
+}
+
+function waitForAgent() {
+  if (activeAgent?.readyState === WebSocket.OPEN) return Promise.resolve(activeAgent);
+  return new Promise(resolve => agentWaiters.push({ resolve }));
+}
+
+function releaseAgentWaiters(ws) {
+  while (agentWaiters.length) agentWaiters.shift().resolve(ws);
+}
+
+async function requestAgent(op, payload = {}) {
+  for (;;) {
+    const ws = await waitForAgent();
+    if (ws.readyState !== WebSocket.OPEN) continue;
+    const id = randomUUID();
+    try {
+      const response = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pendingRequests.delete(id);
+          reject(new Error('A10s storage request timed out'));
+        }, 15000);
+        pendingRequests.set(id, {
+          ws,
+          resolve: value => { clearTimeout(timer); resolve(value); },
+          reject: error => { clearTimeout(timer); reject(error); }
+        });
+        ws.send(JSON.stringify({ kind: 'request', id, op, payload }), error => {
+          if (!error) return;
+          pendingRequests.delete(id);
+          clearTimeout(timer);
+          reject(error);
+        });
+      });
+      if (!response.ok) throw new Error('A10s operation failed: ' + (response.error || op));
+      return response.result;
+    } catch (error) {
+      if (error.message?.startsWith('A10s operation failed:')) throw error;
+      logger.warn({ op, error: error.message }, 'A10s storage request interrupted; waiting for reconnection');
+    }
+  }
+}
+
+const remoteStore = new RemoteAuthStore(requestAgent);
+const getAuthState = createSharedAuthStateLoader(() => remoteStore.load());
 let connectionStatus = 'starting';
 let pairingCodeGeneratedAt = null;
 let pairingReady = false;
@@ -165,6 +225,71 @@ const server = http.createServer(async (req, res) => {
   }
 
   sendJson(res, 404, { error: 'Not found' });
+});
+
+const webSocketServer = new WebSocketServer({ noServer: true });
+
+server.on('upgrade', (request, socket, head) => {
+  const pathname = new URL(request.url, 'http://localhost').pathname;
+  if (pathname !== WS_PATH) {
+    socket.destroy();
+    return;
+  }
+  webSocketServer.handleUpgrade(request, socket, head, ws => {
+    webSocketServer.emit('connection', ws, request);
+  });
+});
+
+webSocketServer.on('connection', ws => {
+  let authenticated = false;
+  const authTimer = setTimeout(() => {
+    if (!authenticated) ws.close(4001, 'Authentication required');
+  }, 10000);
+
+  ws.on('message', raw => {
+    let message;
+    try { message = JSON.parse(raw.toString()); }
+    catch { ws.close(4002, 'Invalid JSON'); return; }
+
+    if (!authenticated) {
+      if (message.kind !== 'auth' || message.role !== 'a10s-storage' || !tokenMatches(message.token)) {
+        ws.close(4003, 'Unauthorized');
+        return;
+      }
+      authenticated = true;
+      clearTimeout(authTimer);
+      if (activeAgent && activeAgent !== ws && activeAgent.readyState === WebSocket.OPEN) {
+        activeAgent.close(4004, 'Replaced by a new A10s connection');
+      }
+      activeAgent = ws;
+      ws.send(JSON.stringify({ kind: 'auth_ok' }));
+      releaseAgentWaiters(ws);
+      logger.info('A10s storage agent authenticated');
+      return;
+    }
+
+    if (message.kind !== 'response' || typeof message.id !== 'string') return;
+    const pending = pendingRequests.get(message.id);
+    if (!pending || pending.ws !== ws) return;
+    pendingRequests.delete(message.id);
+    pending.resolve(message);
+  });
+
+  ws.on('close', () => {
+    clearTimeout(authTimer);
+    if (activeAgent === ws) {
+      activeAgent = null;
+      logger.warn('A10s storage agent disconnected');
+    }
+    for (const [id, pending] of pendingRequests) {
+      if (pending.ws === ws) {
+        pendingRequests.delete(id);
+        pending.reject(new Error('A10s connection closed'));
+      }
+    }
+  });
+
+  ws.on('error', error => logger.warn({ error: error.message }, 'A10s WebSocket error'));
 });
 
 function listenOnAvailablePort(port) {
@@ -348,10 +473,11 @@ async function shutdown(signal) {
     }
 
     try {
-      await authStateStore?.flushPendingWrites();
+      await authStateStore?.flushPendingWrites?.();
+      await remoteStore.flushPendingWrites();
       if (authStateStore) {
         logger.info({
-          pendingWrites: authStateStore.pendingWrites
+          pendingWrites: authStateStore?.pendingWrites ?? remoteStore.pendingWrites
         }, 'Fila de autenticação drenada.');
       }
     } catch (error) {
@@ -383,8 +509,6 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
 
 try {
-  await connectDatabase();
-  logger.info('Turso conectado e tabela de autenticação pronta.');
   await startWhatsApp();
 } catch (error) {
   logger.fatal(error, 'Não foi possível iniciar a aplicação');
