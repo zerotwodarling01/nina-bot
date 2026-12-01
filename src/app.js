@@ -14,8 +14,8 @@ const pairingAccessToken = process.env.PAIRING_ACCESS_TOKEN || '';
 const A10S_TOKEN = process.env.A10S_TOKEN || '';
 const WS_PATH = process.env.WS_PATH || '/storage';
 
-if (A10S_TOKEN.length < 24) {
-  throw new Error('Configure A10S_TOKEN com pelo menos 24 caracteres no servidor da Nina.');
+if (!A10S_TOKEN) {
+  throw new Error('Configure A10S_TOKEN no servidor da Nina.');
 }
 
 let socket;
