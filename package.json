@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "WhatsApp bot with Baileys, HTTP health server and Turso persistence",
+  "description": "WhatsApp bot with Baileys and persistent A10s auth storage",
   "main": "src/app.js",
   "scripts": {
     "start": "node src/app.js",
