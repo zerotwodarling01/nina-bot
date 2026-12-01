@@ -256,10 +256,10 @@ const server = http.createServer(async (request, response) => {
 
     const phoneNumber = payload && typeof payload === "object" && !Array.isArray(payload)
       && typeof payload.phoneNumber === "string"
-      ? payload.phoneNumber.replace(/\\D/g, "")
+      ? payload.phoneNumber.replace(/\D/g, "")
       : "";
 
-    if (!/^\\d{8,15}$/.test(phoneNumber)) {
+    if (!/^\d{8,15}$/.test(phoneNumber)) {
       return sendJson(response, 400, { ok: false, error: "invalid_phone_number" });
     }
 
