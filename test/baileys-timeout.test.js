@@ -158,14 +158,14 @@ function makePairingCodeFixture(patchBaileysPairingCodeRequest, query) {
     "  return authState.creds.pairingCode;",
     "};",
     "async function generatePairingKey() { return Buffer.alloc(32); }"
-  ].join('\\n');
+  ].join('\n');
   const patched = patchBaileysPairingCodeRequest(source);
   const authState = { creds: { pairingEphemeralKeyPair: {} } };
   const events = [];
   const socket = new Function(
     'authState', 'ev', 'query', 'sendNode', 'jidEncode', 'generatePairingKey',
     'S_WHATSAPP_NET', 'Boom', 'DisconnectReason', 'bytesToCrockford', 'randomBytes', 'generateMessageTag',
-    patched + '\\nreturn requestPairingCode;'
+    patched + '\nreturn requestPairingCode;'
   )(
     authState,
     { emit: (...args) => events.push(args) },
