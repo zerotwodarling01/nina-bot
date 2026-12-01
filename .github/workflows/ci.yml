@@ -47,6 +47,11 @@ jobs:
           socket.send(JSON.stringify({ type: "auth", token: "ci-a10s-token", client: "a10s-auth-local-zap", protocol: 1 }));
           assert.deepEqual(await next(), { type: "auth:ok" });
           socket.send(JSON.stringify({ type: "storage:snapshot", revision: 0, state: { version: 1, creds: null, keys: {} } }));
+          const patch = await next();
+          assert.equal(patch.type, "storage:patch");
+          assert.ok(Array.isArray(patch.changes));
+          assert.ok(patch.changes.some(change => change.scope === "creds" && change.op === "set"));
+          socket.send(JSON.stringify({ type: "storage:ack", id: patch.id, revision: patch.revision }));
           const ready = await next();
           assert.equal(ready.type, "storage:ready");
           assert.equal(typeof ready.revision, "number");
