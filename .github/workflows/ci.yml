@@ -36,7 +36,12 @@ jobs:
           grep -q 'Nina Bot' <(curl --silent http://127.0.0.1:3187/)
           node --input-type=module <<'NODE'
           import assert from "node:assert/strict";
+          import vm from "node:vm";
           import WebSocket from "ws";
+          const page = await (await fetch("http://127.0.0.1:3187/")).text();
+          const pageScript = page.match(/<script>([\\s\\S]*?)<\\/script>/)?.[1];
+          assert.ok(pageScript, "login page script missing");
+          new vm.Script(pageScript);
           const socket = new WebSocket("ws://127.0.0.1:3187/a10s");
           const next = () => new Promise((resolve, reject) => {
             const timer = setTimeout(() => reject(new Error("message timeout")), 5000);
