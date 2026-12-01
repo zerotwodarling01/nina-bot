@@ -440,8 +440,8 @@ async function startWhatsApp() {
             disconnectError: lastDisconnect?.error?.message || null
           }, 'Conexão WhatsApp encerrada.');
 
-          // Uma sessão ainda não pareada não deve ter o armazenamento remoto apagado
-          // só porque o WhatsApp encerrou a tentativa inicial de conexão.
+          // DisconnectReason.loggedOut (401) invalida o estado de autenticação,
+          // mesmo quando a tentativa inicial de pareamento ainda não foi registrada.
           if (recoveryAction === 'reconnect' && !shuttingDown) {
             clearTimeout(reconnectTimer);
             reconnectTimer = setTimeout(() => {
