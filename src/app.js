@@ -139,17 +139,27 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if (req.method === 'GET' && (pathname === '/health' || pathname === '/status' || pathname === '/api/status')) {
+  if (req.method === 'GET' && (pathname === '/health' || pathname === '/ready' || pathname === '/status' || pathname === '/api/status')) {
+    const storageConnected = Boolean(activeAgent && activeAgent.readyState === WebSocket.OPEN);
     if (pathname === '/health') {
       sendJson(res, 200, {
         ok: true,
         service: 'nina-bot',
         http: 'online',
+        storage: storageConnected ? 'connected' : 'waiting',
+        whatsapp: connectionStatus
+      });
+    } else if (pathname === '/ready') {
+      const ready = storageConnected && connectionStatus === 'connected';
+      sendJson(res, ready ? 200 : 503, {
+        ready,
+        storage: storageConnected,
         whatsapp: connectionStatus
       });
     } else {
       sendJson(res, 200, {
         whatsapp: connectionStatus,
+        storage: storageConnected,
         pairingCodeGeneratedAt
       });
     }
