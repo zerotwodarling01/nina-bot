@@ -1,6 +1,6 @@
 import http from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { WebSocket, WebSocketServer } from "ws";
+import { WebSocket, WebSocketServer } from "ws";\nimport { startNinaBot, requestPairingCode } from "./bot.js";
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = "0.0.0.0";
@@ -32,7 +32,7 @@ if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
 const memoryStore = new Map();
 const memoryStoreSizes = new Map();
 let memoryStoreTotalBytes = 0;
-const pendingPairings = new Map();
+const pendingPairings = new Map();\nconst pendingStorageWrites = new Map();\nlet authSnapshot = null;\nlet storageRevision = 0;\nlet botStarted = false;\nlet storageWriteQueue = Promise.resolve();
 let activeA10sSocket = null;
 const startedAt = Date.now();
 
@@ -256,213 +256,235 @@ const server = http.createServer(async (request, response) => {
 
     const phoneNumber = payload && typeof payload === "object" && !Array.isArray(payload)
       && typeof payload.phoneNumber === "string"
-      ? payload.phoneNumber.replace(/\D/g, "")
+      ? payload.phoneNumber.replace(/\\D/g, "")
       : "";
 
-    if (!/^\d{8,15}$/.test(phoneNumber)) {
+    if (!/^\\d{8,15}$/.test(phoneNumber)) {
       return sendJson(response, 400, { ok: false, error: "invalid_phone_number" });
     }
 
-    if (!activeA10sSocket || activeA10sSocket.readyState !== WebSocket.OPEN) {
-      return sendJson(response, 503, { ok: false, error: "a10s_offline" });
-    }
-
-    if (pendingPairings.size >= MAX_PENDING_PAIRINGS) {
-      return sendJson(response, 429, { ok: false, error: "too_many_pairing_requests" });
-    }
-
-    const websocket = activeA10sSocket;
-    const requestId = randomUUID();
-
     try {
-      const result = await new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => {
-          settlePairing(requestId, Object.assign(new Error("pairing_timeout"), { code: "pairing_timeout" }));
-        }, PAIRING_TIMEOUT_MS);
-
-        pendingPairings.set(requestId, { resolve, reject, timeout, socket: websocket });
-
-        try {
-          websocket.send(JSON.stringify({
-            type: "pairing:request",
-            requestId,
-            phoneNumber
-          }), (error) => {
-            if (error) settlePairing(requestId, new Error("pairing_send_failed"));
-          });
-        } catch {
-          settlePairing(requestId, new Error("pairing_send_failed"));
-        }
-      });
-
-      return sendJson(response, 200, { ok: true, code: result.code });
+      const code = await requestPairingCode(phoneNumber);
+      return sendJson(response, 200, { ok: true, code });
     } catch (error) {
-      const code = error.code === "pairing_timeout"
-        ? "pairing_timeout"
-        : error.code === "pairing_failed"
-          ? "pairing_failed"
-          : "pairing_failed";
-      return sendJson(response, code === "pairing_timeout" ? 504 : 502, { ok: false, error: code });
+      const unavailable = error.message === "whatsapp_offline";
+      const alreadyRegistered = error.message === "already_registered";
+      return sendJson(response, unavailable ? 503 : 502, {
+        ok: false,
+        error: unavailable ? "whatsapp_offline" : alreadyRegistered ? "already_registered" : "pairing_failed"
+      });
     }
   }
 
   return sendJson(response, 404, { ok: false, error: "not_found" });
 });
 
+function sendA10s(websocket, payload) {
+  if (!websocket || websocket.readyState !== WebSocket.OPEN) return false;
+  websocket.send(JSON.stringify(payload));
+  return true;
+}
+
+function cloneJson(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function applySnapshotChanges(changes) {
+  if (!authSnapshot) authSnapshot = { version: 1, creds: null, keys: {} };
+  if (!authSnapshot.keys) authSnapshot.keys = {};
+  for (const change of changes) {
+    if (change.scope === "creds" && change.op === "set") {
+      authSnapshot.creds = change.value;
+      continue;
+    }
+    if (change.scope !== "keys") continue;
+    if (!authSnapshot.keys[change.type]) authSnapshot.keys[change.type] = {};
+    if (change.op === "delete") {
+      delete authSnapshot.keys[change.type][change.id];
+      if (Object.keys(authSnapshot.keys[change.type]).length === 0) delete authSnapshot.keys[change.type];
+    } else if (change.op === "set") {
+      authSnapshot.keys[change.type][change.id] = change.value;
+    }
+  }
+}
+
+function makeSnapshotDiff(remoteState, localState) {
+  const changes = [];
+  if (JSON.stringify(remoteState?.creds ?? null) !== JSON.stringify(localState?.creds ?? null) && localState?.creds) {
+    changes.push({ op: "set", scope: "creds", value: localState.creds });
+  }
+  const remoteKeys = remoteState?.keys || {};
+  const localKeys = localState?.keys || {};
+  for (const type of new Set([...Object.keys(remoteKeys), ...Object.keys(localKeys)])) {
+    const before = remoteKeys[type] || {};
+    const after = localKeys[type] || {};
+    for (const id of Object.keys(before)) {
+      if (!Object.hasOwn(after, id)) changes.push({ op: "delete", scope: "keys", type, id });
+    }
+    for (const [id, value] of Object.entries(after)) {
+      if (JSON.stringify(before[id]) !== JSON.stringify(value)) {
+        changes.push({ op: "set", scope: "keys", type, id, value });
+      }
+    }
+  }
+  return changes;
+}
+
+function persistChanges(changes) {
+  storageWriteQueue = storageWriteQueue.catch(() => {}).then(async () => {
+    applySnapshotChanges(changes);
+    const websocket = activeA10sSocket;
+    if (!websocket || websocket.readyState !== WebSocket.OPEN) return;
+
+    const id = randomUUID();
+    const revision = ++storageRevision;
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        pendingStorageWrites.delete(id);
+        reject(new Error("a10s_storage_timeout"));
+      }, 20_000);
+      pendingStorageWrites.set(id, { resolve, reject, timeout, socket: websocket });
+      if (!sendA10s(websocket, { type: "storage:patch", id, revision, changes })) {
+        clearTimeout(timeout);
+        pendingStorageWrites.delete(id);
+        reject(new Error("a10s_disconnected"));
+      }
+    });
+  });
+  return storageWriteQueue;
+}
+
+function rejectStorageWrites(websocket, reason) {
+  for (const [id, pending] of pendingStorageWrites) {
+    if (pending.socket !== websocket) continue;
+    clearTimeout(pending.timeout);
+    pendingStorageWrites.delete(id);
+    pending.reject(new Error(reason));
+  }
+}
+
 const websocketServer = new WebSocketServer({
   noServer: true,
-  maxPayload: 1024 * 1024
+  maxPayload: 8 * 1024 * 1024
 });
 
 server.on("upgrade", (request, socket, head) => {
   const pathname = new URL(request.url || "/", PUBLIC_BASE_URL).pathname;
-
   if (pathname !== "/a10s") {
-    socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+    socket.write("HTTP/1.1 404 Not Found\\r\\nConnection: close\\r\\n\\r\\n");
     socket.destroy();
     return;
   }
-
-  if (!hasBearerToken(request, A10S_TOKEN)) {
-    socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
-    socket.destroy();
-    return;
-  }
-
   websocketServer.handleUpgrade(request, socket, head, (websocket) => {
     websocketServer.emit("connection", websocket, request);
   });
 });
 
 websocketServer.on("connection", (websocket) => {
-  if (activeA10sSocket && activeA10sSocket !== websocket) {
-    rejectPairingsForSocket(activeA10sSocket, "a10s_replaced");
-    activeA10sSocket.close(4001, "Replaced by a newer A10s connection");
-  }
+  let authenticated = false;
+  let receivedSnapshot = false;
+  const authTimeout = setTimeout(() => {
+    if (!authenticated) websocket.close(4003, "authentication timeout");
+  }, 10_000);
 
-  activeA10sSocket = websocket;
-  console.log("[Nina] A10s conectado.");
-  websocket.send(JSON.stringify({ type: "server:ready", protocol: 1 }));
-
-  websocket.on("message", (rawMessage) => {
-    if (activeA10sSocket !== websocket) return;
-
+  websocket.on("message", async (rawMessage) => {
     let message;
-
     try {
       message = JSON.parse(rawMessage.toString());
     } catch {
-      websocket.send(JSON.stringify({ type: "error", code: "invalid_json" }));
+      sendA10s(websocket, { type: "error", code: "invalid_json" });
       return;
     }
-
     if (!message || typeof message !== "object" || Array.isArray(message)) {
-      websocket.send(JSON.stringify({ type: "error", code: "invalid_message" }));
+      sendA10s(websocket, { type: "error", code: "invalid_message" });
       return;
     }
 
-    const requestId = typeof message.requestId === "string" ? message.requestId : null;
-
-    if (message.type === "pairing:result") {
-      if (!requestId || typeof message.code !== "string" || !/^[A-Z0-9-]{4,16}$/i.test(message.code)) {
-        if (requestId) settlePairing(requestId, Object.assign(new Error("pairing_failed"), { code: "pairing_failed" }), null, websocket);
+    if (!authenticated) {
+      if (message.type !== "auth" || !safeTokenEqual(message.token, A10S_TOKEN) ||
+          message.client !== "a10s-auth-local-zap" || message.protocol !== 1) {
+        sendA10s(websocket, { type: "auth:error" });
+        websocket.close(4003, "authentication failed");
         return;
       }
-      settlePairing(requestId, null, { code: message.code }, websocket);
-      return;
-    }
-
-    if (message.type === "pairing:error") {
-      if (requestId) {
-        settlePairing(requestId, Object.assign(new Error("pairing_failed"), { code: "pairing_failed" }), null, websocket);
+      clearTimeout(authTimeout);
+      authenticated = true;
+      if (activeA10sSocket && activeA10sSocket !== websocket) {
+        rejectStorageWrites(activeA10sSocket, "a10s_replaced");
+        activeA10sSocket.close(4001, "Replaced by a newer A10s connection");
       }
+      activeA10sSocket = websocket;
+      console.log("[Nina] A10s autenticado.");
+      sendA10s(websocket, { type: "auth:ok" });
       return;
     }
 
-    if (message.type === "storage:set") {
-      if (typeof message.key !== "string" || message.key.length === 0 || message.key.length > 256) {
-        websocket.send(JSON.stringify({ type: "error", code: "invalid_key", requestId }));
+    if (websocket !== activeA10sSocket) return;
+
+    if (message.type === "storage:snapshot") {
+      if (receivedSnapshot || !message.state || typeof message.state !== "object" ||
+          !message.state.keys || typeof message.state.keys !== "object" ||
+          !Number.isSafeInteger(message.revision) || message.revision < 0) {
+        sendA10s(websocket, { type: "error", code: "invalid_snapshot" });
+        websocket.close(4002, "invalid snapshot");
         return;
       }
-      let serializedValue;
+      receivedSnapshot = true;
+      const remoteState = cloneJson(message.state);
+      storageRevision = Math.max(storageRevision, message.revision);
+
       try {
-        serializedValue = JSON.stringify(message.value);
-      } catch {
-        websocket.send(JSON.stringify({ type: "error", code: "invalid_value", requestId }));
-        return;
+        if (!botStarted) {
+          authSnapshot = remoteState;
+          await startNinaBot({ snapshot: authSnapshot, persistChanges });
+          botStarted = true;
+        } else {
+          const differences = makeSnapshotDiff(remoteState, authSnapshot);
+          if (differences.length) await persistChanges(differences);
+        }
+        sendA10s(websocket, { type: "storage:ready", revision: storageRevision });
+        console.log("[Nina] Keys sincronizadas; bot inicializado.");
+      } catch (error) {
+        console.error("[Nina] Falha ao iniciar/sincronizar o bot:", error.message);
+        sendA10s(websocket, { type: "error", code: "storage_sync_failed" });
       }
-
-      if (serializedValue === undefined) {
-        websocket.send(JSON.stringify({ type: "error", code: "invalid_value", requestId }));
-        return;
-      }
-
-      const valueBytes = Buffer.byteLength(serializedValue, "utf8");
-      if (valueBytes > MAX_STORAGE_VALUE_BYTES) {
-        websocket.send(JSON.stringify({ type: "error", code: "storage_value_too_large", requestId }));
-        return;
-      }
-
-      const previousSize = memoryStoreSizes.get(message.key) || 0;
-      const isNewKey = !memoryStore.has(message.key);
-      if (isNewKey && memoryStore.size >= MAX_STORAGE_ENTRIES) {
-        websocket.send(JSON.stringify({ type: "error", code: "storage_limit_reached", requestId }));
-        return;
-      }
-
-      if (memoryStoreTotalBytes - previousSize + valueBytes > MAX_STORAGE_TOTAL_BYTES) {
-        websocket.send(JSON.stringify({ type: "error", code: "storage_limit_reached", requestId }));
-        return;
-      }
-
-      memoryStore.set(message.key, message.value);
-      memoryStoreSizes.set(message.key, valueBytes);
-      memoryStoreTotalBytes += valueBytes - previousSize;
-      websocket.send(JSON.stringify({ type: "storage:stored", key: message.key, requestId }));
       return;
     }
 
-    if (message.type === "storage:get") {
-      if (typeof message.key !== "string" || message.key.length === 0 || message.key.length > 256) {
-        websocket.send(JSON.stringify({ type: "error", code: "invalid_key", requestId }));
-        return;
+    if (message.type === "storage:ack") {
+      const pending = typeof message.id === "string" ? pendingStorageWrites.get(message.id) : null;
+      if (!pending || pending.socket !== websocket) return;
+      clearTimeout(pending.timeout);
+      pendingStorageWrites.delete(message.id);
+      if (Number.isSafeInteger(message.revision) && message.revision >= 0) {
+        storageRevision = Math.max(storageRevision, message.revision);
       }
-      const exists = memoryStore.has(message.key);
-      websocket.send(JSON.stringify({
-        type: "storage:value",
-        key: message.key,
-        exists,
-        value: exists ? memoryStore.get(message.key) : null,
-        requestId
-      }));
+      pending.resolve();
       return;
     }
 
-    if (message.type === "storage:delete") {
-      if (typeof message.key !== "string" || message.key.length === 0 || message.key.length > 256) {
-        websocket.send(JSON.stringify({ type: "error", code: "invalid_key", requestId }));
-        return;
-      }
-      const deleted = memoryStore.delete(message.key);
-      if (deleted) {
-        memoryStoreTotalBytes -= memoryStoreSizes.get(message.key) || 0;
-        memoryStoreSizes.delete(message.key);
-      }
-      websocket.send(JSON.stringify({ type: "storage:deleted", key: message.key, deleted, requestId }));
+    if (message.type === "agent:pong") return;
+    if (message.type === "storage:request_snapshot") {
+      sendA10s(websocket, {
+        type: "storage:snapshot",
+        revision: storageRevision,
+        state: authSnapshot || { version: 1, creds: null, keys: {} }
+      });
       return;
     }
 
-    websocket.send(JSON.stringify({ type: "error", code: "unknown_message_type", requestId }));
+    sendA10s(websocket, { type: "error", code: "unknown_message_type" });
   });
 
   websocket.on("close", () => {
-    rejectPairingsForSocket(websocket, "a10s_disconnected");
+    clearTimeout(authTimeout);
+    rejectStorageWrites(websocket, "a10s_disconnected");
     if (activeA10sSocket === websocket) activeA10sSocket = null;
     console.log("[Nina] A10s desconectado.");
   });
 
   websocket.on("error", () => {
-    rejectPairingsForSocket(websocket, "a10s_socket_error");
+    rejectStorageWrites(websocket, "a10s_socket_error");
     console.error("[Nina] Erro na conexão WebSocket do A10s.");
   });
 });
