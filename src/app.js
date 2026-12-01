@@ -401,7 +401,15 @@ async function startWhatsApp() {
       });
 
       sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
-        if (qr && !state.creds.registered) {
+        // Pairing-code login does not require a QR event. Baileys emits
+        // connection='connecting' when its socket is ready to begin pairing.
+        if (connection === 'connecting' && !state.creds.registered) {
+          pairingReady = true;
+          connectionStatus = 'awaiting_pairing';
+          logger.info('WhatsApp pronto para gerar código de pareamento.');
+        }
+
+        if (qr && !state.creds.registered && !pairingReady) {
           pairingReady = true;
           if (connectionStatus === 'connecting') connectionStatus = 'awaiting_pairing';
         }
