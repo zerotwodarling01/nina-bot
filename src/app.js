@@ -483,6 +483,8 @@ async function shutdown(signal) {
     }
 
     try {
+      activeAgent?.close(1001, 'Nina Bot server shutting down');
+      webSocketServer.close();
       await authStateStore?.flushPendingWrites?.();
       await remoteStore.flushPendingWrites();
       if (authStateStore) {
