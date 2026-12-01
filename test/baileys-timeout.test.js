@@ -142,3 +142,128 @@ test('installed Baileys skips incomplete link-code registration notifications', 
 
   assert.match(source, /link_code_companion_reg notification without pairing data, skipping/);
 });
+
+
+function makePairingCodeFixture(patchBaileysPairingCodeRequest, query) {
+  const source = String.raw\`const requestPairingCode = async (phoneNumber, customPairingCode) => {
+  const pairingCode = customPairingCode ?? bytesToCrockford(randomBytes(5));
+  if (customPairingCode && customPairingCode?.length !== 8) {
+    throw new Error('Custom pairing code must be exactly 8 chars');
+  }
+  authState.creds.pairingCode = pairingCode;
+  authState.creds.me = {
+    id: jidEncode(phoneNumber, 's.whatsapp.net'),
+    name: '~'
+  };
+  ev.emit('creds.update', authState.creds);
+  await sendNode({
+    tag: 'iq',
+    attrs: {
+      to: S_WHATSAPP_NET,
+      type: 'set',
+      id: generateMessageTag(),
+      xmlns: 'md'
+    },
+    content: [{
+      tag: 'link_code_companion_reg',
+      attrs: {
+        jid: authState.creds.me.id,
+        stage: 'companion_hello',
+        should_show_push_notification: 'true'
+      },
+      content: [{
+        tag: 'link_code_pairing_wrapped_companion_ephemeral_pub',
+        attrs: {},
+        content: await generatePairingKey()
+      }]
+    }]
+  });
+  return authState.creds.pairingCode;
+};
+async function generatePairingKey() {
+  return Buffer.alloc(32);
+}\`;
+  const patched = patchBaileysPairingCodeRequest(source);
+  const authState = { creds: { pairingEphemeralKeyPair: {} } };
+  const events = [];
+  const socket = new Function(
+    'authState',
+    'ev',
+    'query',
+    'sendNode',
+    'jidEncode',
+    'generatePairingKey',
+    'S_WHATSAPP_NET',
+    'Boom',
+    'DisconnectReason',
+    'bytesToCrockford',
+    'randomBytes',
+    'generateMessageTag',
+    \`\${patched}; return requestPairingCode;\`
+  )(
+    authState,
+    { emit: (...args) => events.push(args) },
+    query,
+    () => { throw new Error('sendNode must not be used for pairing-code requests'); },
+    (phone, domain) => \`\${phone}@\${domain}\`,
+    async () => Buffer.alloc(32),
+    's.whatsapp.net',
+    class Boom extends Error {
+      constructor(message, options) {
+        super(message);
+        this.output = { statusCode: options.statusCode };
+      }
+    },
+    { timedOut: 408 },
+    () => 'ABCDEFGH',
+    () => Buffer.alloc(5),
+    () => 'pair-tag'
+  );
+  return { socket, authState, events };
+}
+
+function getPairingCodePatcher() {
+  const patcher = patchModule.patchBaileysPairingCodeRequest;
+  assert.equal(typeof patcher, 'function');
+  return patcher;
+}
+
+test('returns a pairing code only after WhatsApp acknowledges companion_hello', async () => {
+  const patcher = getPairingCodePatcher();
+  let requestNode;
+  const { socket, authState, events } = makePairingCodeFixture(patcher, async node => {
+    requestNode = node;
+    assert.equal(authState.creds.me, undefined);
+    return { tag: 'iq', attrs: { type: 'result' } };
+  });
+
+  const code = await socket('5511999999999', 'ABC12345');
+
+  assert.equal(code, 'ABC12345');
+  assert.equal(authState.creds.me.id, '5511999999999@s.whatsapp.net');
+  assert.equal(requestNode.attrs.type, 'set');
+  assert.equal(requestNode.attrs.id, 'pair-tag');
+  assert.deepEqual(events, [['creds.update', authState.creds]]);
+});
+
+test('does not return a rejected pairing code or persist an unaccepted me identity', async () => {
+  const patcher = getPairingCodePatcher();
+  const { socket, authState, events } = makePairingCodeFixture(
+    patcher,
+    async () => { throw new Error('bad-request'); }
+  );
+
+  await assert.rejects(socket('5511999999999', 'ABC12345'), /bad-request/);
+  assert.equal(authState.creds.pairingCode, undefined);
+  assert.equal(authState.creds.me, undefined);
+  assert.deepEqual(events, []);
+});
+
+test('does not return a pairing code when WhatsApp gives no IQ response', async () => {
+  const patcher = getPairingCodePatcher();
+  const { socket, authState } = makePairingCodeFixture(patcher, async () => undefined);
+
+  await assert.rejects(socket('5511999999999', 'ABC12345'), /Timed out waiting for pairing code response/);
+  assert.equal(authState.creds.pairingCode, undefined);
+  assert.equal(authState.creds.me, undefined);
+});
