@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { patchBaileysUploadTimeout } from '../scripts/patch-baileys-timeout.js';
+import { patchBaileysUploadTimeout, patchBaileysPairingNotification } from '../scripts/patch-baileys-timeout.js';
 
 test('extends the upstream 30-second pre-key timeout to 120 seconds', () => {
   const source = [
@@ -61,4 +61,74 @@ test('installed Baileys exports the socket factory and live WA version helper', 
 
   assert.equal(typeof baileys.default, 'function');
   assert.equal(typeof baileys.fetchLatestBaileysVersion, 'function');
+});
+
+
+test('skips incomplete link-code notifications before reading cryptographic buffers', () => {
+  const source = [
+    'function processNotification(node) {',
+    '  switch (node.type) {',
+    "    case 'link_code_companion_reg':",
+    "      const linkCodeCompanionReg = getBinaryNodeChild(node, 'link_code_companion_reg');",
+    "      const ref = toRequiredBuffer(getBinaryNodeChildBuffer(linkCodeCompanionReg, 'link_code_pairing_ref'));",
+    '      return ref;',
+    "    case 'privacy_token':",
+    "      return 'privacy';",
+    '  }',
+    '}'
+  ].join('\\n');
+
+  const patched = patchBaileysPairingNotification(source);
+  const calls = [];
+  const handler = new Function(
+    'getBinaryNodeChild',
+    'getBinaryNodeChildBuffer',
+    'toRequiredBuffer',
+    'logger',
+    `${patched}; return processNotification;`
+  )(
+    () => ({}),
+    (_node, name) => {
+      calls.push(name);
+      return name === 'primary_identity_pub' ? undefined : Buffer.from('ref');
+    },
+    value => {
+      if (!value) throw new Error('Invalid buffer');
+      return value;
+    },
+    { debug() {} }
+  );
+
+  assert.equal(handler({ type: 'link_code_companion_reg' }), undefined);
+  assert.deepEqual(calls, ['primary_identity_pub']);
+  assert.equal(handler({ type: 'privacy_token' }), 'privacy');
+});
+
+test('does not patch the link-code notification guard twice', () => {
+  const source = [
+    "case 'link_code_companion_reg':",
+    "  const linkCodeCompanionReg = getBinaryNodeChild(node, 'link_code_companion_reg');",
+    "  const ref = toRequiredBuffer(getBinaryNodeChildBuffer(linkCodeCompanionReg, 'link_code_pairing_ref'));"
+  ].join('\\n');
+  const patched = patchBaileysPairingNotification(source);
+
+  assert.equal(patchBaileysPairingNotification(patched), patched);
+});
+
+test('fails closed when the link-code notification structure changes', () => {
+  assert.throws(
+    () => patchBaileysPairingNotification("case 'link_code_companion_reg': break;"),
+    /Expected exactly one link_code_companion_reg handler/
+  );
+});
+
+test('installed Baileys skips incomplete link-code registration notifications', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const packageRoot = new URL('../node_modules/@whiskeysockets/baileys/', import.meta.url);
+  const source = await readFile(
+    new URL('lib/Socket/messages-recv.js', packageRoot),
+    'utf8'
+  );
+
+  assert.match(source, /link_code_companion_reg notification without pairing data, skipping/);
 });
