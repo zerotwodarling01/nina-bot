@@ -75,22 +75,33 @@ jobs:
             headers: { authorization: "Bearer ci-a10s-token" }
           });
 
-          const firstMessage = new Promise((resolve, reject) => {
-            socket.once("message", (data) => resolve(JSON.parse(data.toString())));
-            socket.once("error", reject);
+          const messageQueue = [];
+          const messageWaiters = [];
+          socket.on("message", (data) => {
+            const message = JSON.parse(data.toString());
+            const waiter = messageWaiters.shift();
+            if (waiter) waiter(message);
+            else messageQueue.push(message);
           });
+
+          function nextMessage() {
+            if (messageQueue.length) return Promise.resolve(messageQueue.shift());
+            return new Promise((resolve, reject) => {
+              const onError = (error) => reject(error);
+              socket.once("error", onError);
+              messageWaiters.push((message) => {
+                socket.off("error", onError);
+                resolve(message);
+              });
+            });
+          }
 
           await new Promise((resolve, reject) => {
             socket.once("open", resolve);
             socket.once("error", reject);
           });
 
-          assert.deepEqual(await firstMessage, { type: "server:ready", protocol: 1 });
-
-          const pairingRequest = new Promise((resolve, reject) => {
-            socket.once("message", (data) => resolve(JSON.parse(data.toString())));
-            socket.once("error", reject);
-          });
+          assert.deepEqual(await nextMessage(), { type: "server:ready", protocol: 1 });
 
           const httpResponsePromise = fetch("http://127.0.0.1:3187/api/pairing/request", {
             method: "POST",
@@ -101,7 +112,7 @@ jobs:
             body: JSON.stringify({ phoneNumber: "5598999999999" })
           });
 
-          const request = await pairingRequest;
+          const request = await nextMessage();
           assert.equal(request.type, "pairing:request");
           assert.match(request.requestId, /^[0-9a-f-]{36}$/i);
           assert.equal(request.phoneNumber, "5598999999999");
@@ -115,25 +126,6 @@ jobs:
           const httpResponse = await httpResponsePromise;
           assert.equal(httpResponse.status, 200);
           assert.deepEqual(await httpResponse.json(), { ok: true, code: "ABCD-EFGH" });
-
-          function nextMessage() {
-            return new Promise((resolve, reject) => {
-              const onMessage = (data) => {
-                cleanup();
-                resolve(JSON.parse(data.toString()));
-              };
-              const onError = (error) => {
-                cleanup();
-                reject(error);
-              };
-              const cleanup = () => {
-                socket.off("message", onMessage);
-                socket.off("error", onError);
-              };
-              socket.once("message", onMessage);
-              socket.once("error", onError);
-            });
-          }
 
           socket.send(JSON.stringify({ type: "storage:set", requestId: "store-1", key: "ci:test", value: { ok: true } }));
           const stored = await nextMessage();
