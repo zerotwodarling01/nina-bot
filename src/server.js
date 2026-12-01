@@ -99,7 +99,7 @@ function rejectPairingsForSocket(websocket, reason) {
   }
 }
 
-const loginPage = String.raw\`<!doctype html>
+const loginPage = String.raw`<!doctype html>
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8">
@@ -201,7 +201,7 @@ const loginPage = String.raw\`<!doctype html>
     });
   </script>
 </body>
-</html>\`;
+</html>`;
 
 const server = http.createServer(async (request, response) => {
   const pathname = new URL(request.url || "/", PUBLIC_BASE_URL).pathname;
