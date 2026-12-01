@@ -376,7 +376,7 @@ const websocketServer = new WebSocketServer({
 server.on("upgrade", (request, socket, head) => {
   const pathname = new URL(request.url || "/", PUBLIC_BASE_URL).pathname;
   if (pathname !== "/a10s") {
-    socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\\r\n\r\\n");
+    socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
     socket.destroy();
     return;
   }
