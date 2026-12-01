@@ -9,24 +9,49 @@ Requisitos: Node.js 20 ou superior.
     npm install
     npm start
 
-Configure a variável obrigatória A10S_TOKEN no ambiente do Hostless. Configure também o mesmo valor no A10s. Não coloque o token no código, no GitHub ou em URLs.
+Configure estas variáveis no ambiente do Hostless:
 
-O Hostless fornece a porta pela variável PORT.
+- `A10S_TOKEN`: segredo compartilhado entre o servidor e o A10s. Use um valor longo e aleatório.
+- `PAIRING_ACCESS_TOKEN`: segredo separado usado para entrar no painel web.
+- `PORT`: fornecida pelo Hostless.
 
-## Rotas
+Não coloque nenhum desses tokens no código, no GitHub ou em URLs. O painel pede o `PAIRING_ACCESS_TOKEN) no formulário e o envia no cabeçalho Authorization.
 
-- GET /health: informa se o servidor está ativo e se o A10s está conectado.
-- /a10s: WebSocket autenticado por Authorization: Bearer <A10S_TOKEN>.
+## Painel web
+
+- URL fixa: https://nina-bot.hostless.app/
+- `GET /` e `GET /login`: entregam a página de login.
+- `POST /api/pairing/request`: solicita o código de pareamento.
+
+Exemplo de solicitação HTTP:
+
+    POST https://nina-bot.hostless.app/api/pairing/request
+    Authorization: Bearer <PAIRING_ACCESS_TOKEN>
+    Content-Type: application/json
+
+    {"phoneNumber":"5598999999999"}
+
+O número deve conter de 8 a 15 dígitos, incluindo DDI e DDD. A resposta de sucesso é:
+
+    {"ok":true,"code":"ABCD-EFGH"}
+
+Erros possíveis: `unauthorized`, `invalid_json`, `payload_too_large`, `invalid_phone_number`, `a10s_offline`, `pairing_timeout` e `pairing_failed`.
+
+## Conexão A10s
 
 O A10s inicia a conexão de saída para:
 
-    wss://SEU-DOMINIO-HOSTLESS/a10s
+    wss://nina-bot.hostless.app/a10s
+
+Autenticação no handshake:
+
+    Authorization: Bearer <A10S_TOKEN>
 
 Exemplo Node.js no A10s usando o pacote ws:
 
     import WebSocket from "ws";
 
-    const socket = new WebSocket(process.env.NINA_SERVER_WS, {
+    const socket = new WebSocket("wss://nina-bot.hostless.app/a10s", {
       headers: {
         Authorization: "Bearer " + process.env.A10S_TOKEN
       }
@@ -35,9 +60,43 @@ Exemplo Node.js no A10s usando o pacote ws:
     socket.on("open", () => console.log("Conectado ao servidor Nina"));
     socket.on("message", (data) => console.log("Nina:", data.toString()));
 
+## Contrato de pareamento A10s
+
+Quando o painel solicita um código, o servidor envia ao A10s:
+
+    {
+      "type": "pairing:request",
+      "requestId": "UUID",
+      "phoneNumber": "5598999999999"
+    }
+
+O A10s deve chamar a rotina de pareamento do Baileys usando `phoneNumber` e responder pelo mesmo WebSocket com o mesmo `requestId`.
+
+Sucesso:
+
+    {
+      "type": "pairing:result",
+      "requestId": "UUID",
+      "code": "ABCD-EFGH"
+    }
+
+Falha:
+
+    {
+      "type": "pairing:error",
+      "requestId": "UUID",
+      "code": "pairing_failed"
+    }
+
+O servidor aguarda até 30 segundos. Se o A10s desconectar, for substituído ou não responder dentro do prazo, a solicitação HTTP termina com erro. O A10s não deve enviar o `A10S_TOKEN) ou o `PAIRING_ACCESS_TOKEN) nas mensagens.
+
+Ao conectar, o servidor envia:
+
+    {"type":"server:ready","protocol":1}
+
 ## Protocolo de armazenamento em RAM
 
-Cada mensagem é um objeto JSON. requestId é opcional e relaciona respostas a solicitações.
+Cada mensagem é um objeto JSON. `requestId` é opcional e relaciona respostas a solicitações.
 
 Gravar ou atualizar:
 
@@ -63,15 +122,12 @@ Resposta:
 
     {"type":"storage:deleted","key":"auth:creds","deleted":true,"requestId":"3"}
 
-Ao conectar, o servidor envia:
+## Rotas e comportamento
 
-    {"type":"server:ready","protocol":1}
-
-## Comportamento
-
-- O armazenamento é um Map em memória. Não há gravação em arquivos, SQLite ou armazenamento persistente.
+- `GET /health`: informa se o servidor está ativo e se o A10s está conectado.
+- `/a10s`: WebSocket autenticado por `A10S_TOKEN`.
+- O armazenamento é um `Map` em memória. Não há gravação em arquivos, SQLite ou armazenamento persistente.
 - Os dados permanecem enquanto o processo estiver vivo, inclusive durante uma reconexão do A10s.
 - Se o Hostless reiniciar ou o processo encerrar, todo o conteúdo da RAM será perdido. O A10s deverá reenviar os dados necessários após reconectar.
 - O limite de cada mensagem WebSocket é 1 MiB.
 - Apenas uma conexão A10s fica ativa por vez. Uma conexão nova substitui a anterior.
-- O token é verificado no handshake HTTP do WebSocket e não aparece nos logs.
