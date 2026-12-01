@@ -24,7 +24,6 @@ Requer Node.js 20 ou superior.
 Configure no Hostless:
 
 - `A10S_TOKEN`: segredo compartilhado com o agente A10s.
-- `PAIRING_ACCESS_TOKEN`: token separado para acessar o formulário de pareamento.
 - `PORT`: porta fornecida pelo Hostless.
 - `LOG_LEVEL`: nível de log do Pino. O padrão é `silent`.
 
@@ -47,7 +46,7 @@ Se o processo Hostless reiniciar, a Nina recupera o estado do A10s quando a cone
 
 Painel: https://nina-bot.hostless.app/
 
-O formulário envia o número ao endpoint `POST /api/pairing/request`, protegido pelo `PAIRING_ACCESS_TOKEN`. O próprio Baileys no Hostless gera o código de pareamento; o A10s não executa Baileys nem comandos.
+O formulário envia o número ao endpoint `POST /api/pairing/request`, protegido pelo mesmo `A10S_TOKEN` usado na conexão com o A10s. O próprio Baileys no Hostless gera o código de pareamento; o A10s não executa Baileys nem comandos.
 
 ## Comandos
 
@@ -63,6 +62,6 @@ O formulário envia o número ao endpoint `POST /api/pairing/request`, protegido
 ## Segurança
 
 - Use WSS fora de ambientes locais.
-- Use tokens fortes e diferentes para A10s e painel.
+- O mesmo `A10S_TOKEN` autentica a conexão do A10s e o acesso ao formulário de pareamento.
 - Nunca registre tokens, credenciais ou conteúdo das keys nos logs.
 - Não habilite persistência em disco no Hostless.
