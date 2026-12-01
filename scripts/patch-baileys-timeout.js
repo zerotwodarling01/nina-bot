@@ -81,7 +81,7 @@ export function patchBaileysPairingCodeRequest(source) {
     throw new Error('Baileys pairing-code function boundary is invalid. Refusing to patch.');
   }
 
-  const functionStart = source.lastIndexOf('\\n', end);
+  const functionStart = source.lastIndexOf('\n', end);
   const endAt = functionStart >= start ? functionStart : end;
 
   const patchedFunction = [
@@ -152,9 +152,9 @@ export function patchBaileysPairingCodeRequest(source) {
     "  ev.emit('creds.update', authState.creds);",
     '  return pairingCode;',
     '};'
-  ].join('\\n');
+  ].join('\n');
 
-  return source.slice(0, start) + patchedFunction + '\\n' + source.slice(endAt);
+  return source.slice(0, start) + patchedFunction + '\n' + source.slice(endAt);
 }
 
 async function patchInstalledBaileys() {
