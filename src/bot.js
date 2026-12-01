@@ -77,7 +77,7 @@ export async function startNinaBot({ snapshot, persistChanges }) {
     const socket = makeWASocket({
       auth: { creds, keys },
       logger,
-      browser: Browsers.macOS("Chrome"),
+      browser: Browsers.ubuntu("Chrome"),
       printQRInTerminal: false,
       syncFullHistory: false,
       markOnlineOnConnect: false
