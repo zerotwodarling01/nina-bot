@@ -1,0 +1,60 @@
+name: Nina Bot CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  syntax-and-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --ignore-scripts --no-audit --no-fund
+
+      - name: Check JavaScript syntax
+        run: node --check src/server.js
+
+      - name: Smoke test HTTP routes
+        shell: bash
+        run: |
+          set -euo pipefail
+          A10S_TOKEN=ci-a10s-token PAIRING_ACCESS_TOKEN=ci-panel-token PORT=3187 node src/server.js > /tmp/nina-server.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+
+          for attempt in $(seq 1 30); do
+            if curl --silent --fail http://127.0.0.1:3187/health > /tmp/nina-health.json; then
+              break
+            fi
+            sleep 1
+          done
+
+          grep -q '"ok":true' /tmp/nina-health.json
+          grep -q '"a10sConnected":false' /tmp/nina-health.json
+
+          curl --silent --fail http://127.0.0.1:3187/ > /tmp/nina-login.html
+          grep -q 'Nina Bot' /tmp/nina-login.html
+
+          unauthorized=$(curl --silent --output /tmp/nina-unauthorized.json --write-out '%{http_code}' -X POST http://127.0.0.1:3187/api/pairing/request -H 'content-type: application/json' --data '{"phoneNumber":"5598999999999"}')
+          test "$unauthorized" = "401"
+
+          invalid_phone=$(curl --silent --output /tmp/nina-invalid-phone.json --write-out '%{http_code}' -X POST http://127.0.0.1:3187/api/pairing/request -H 'content-type: application/json' -H 'authorization: Bearer ci-panel-token' --data '{"phoneNumber":"abc"}')
+          test "$invalid_phone" = "400"
+
+          offline=$(curl --silent --output /tmp/nina-offline.json --write-out '%{http_code}' -X POST http://127.0.0.1:3187/api/pairing/request -H 'content-type: application/json' -H 'authorization: Bearer ci-panel-token' --data '{"phoneNumber":"5598999999999"}')
+          test "$offline" = "503"
+
+          echo "HTTP smoke tests passed."
