@@ -24,3 +24,7 @@ export function createSharedAuthStateLoader(load) {
 
   return loadSharedAuthState;
 }
+
+export function getAuthRecoveryAction(statusCode, loggedOutCode) {
+  return statusCode === loggedOutCode ? 'reset' : 'reconnect';
+}
