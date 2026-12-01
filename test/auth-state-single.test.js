@@ -65,3 +65,14 @@ test('a rejected load can be retried', async () => {
   assert.deepEqual(await loader(), { ready: true });
   assert.equal(calls, 2);
 });
+
+test('pairing-code expiry uses its validity window and rejects invalid timestamps', () => {
+  assert.equal(typeof authState.isPairingCodeExpired, 'function');
+  const generatedAt = '2026-12-01T10:00:00.000Z';
+  const start = Date.parse(generatedAt);
+
+  assert.equal(authState.isPairingCodeExpired(generatedAt, start + 59999, 60000), false);
+  assert.equal(authState.isPairingCodeExpired(generatedAt, start + 60000, 60000), true);
+  assert.equal(authState.isPairingCodeExpired(null, start, 60000), true);
+  assert.equal(authState.isPairingCodeExpired('not-a-date', start, 60000), true);
+});
