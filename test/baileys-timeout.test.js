@@ -141,7 +141,7 @@ test('installed Baileys pairing-code method waits for WhatsApp IQ acknowledgemen
   );
 
   assert.match(source, /Timed out waiting for pairing code response/);
-  assert.match(source, /const result = await query\\(/);
+  assert.ok(source.includes('const result = await query({'));
 }); 
 
 test('installed Baileys skips incomplete link-code registration notifications', async () => {
