@@ -57,18 +57,23 @@ function readJsonBody(request) {
   return new Promise((resolve, reject) => {
     let body = "";
     let size = 0;
+    let tooLarge = false;
 
     request.on("data", (chunk) => {
+      if (tooLarge) return;
+
       size += chunk.length;
       if (size > MAX_BODY_BYTES) {
+        tooLarge = true;
         reject(Object.assign(new Error("payload_too_large"), { statusCode: 413 }));
-        request.destroy();
         return;
       }
       body += chunk.toString("utf8");
     });
 
     request.on("end", () => {
+      if (tooLarge) return;
+
       try {
         resolve(JSON.parse(body || "{}"));
       } catch {
@@ -242,7 +247,8 @@ const server = http.createServer(async (request, response) => {
       });
     }
 
-    const phoneNumber = typeof payload.phoneNumber === "string"
+    const phoneNumber = payload && typeof payload === "object" && !Array.isArray(payload)
+      && typeof payload.phoneNumber === "string"
       ? payload.phoneNumber.replace(/\D/g, "")
       : "";
 
