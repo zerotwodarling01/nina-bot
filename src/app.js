@@ -6,7 +6,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { RemoteAuthStore } from './remote-auth-store.js';
 import makeWASocket, { DisconnectReason, normalizeMessageContent, fetchLatestBaileysVersion, fetchLatestWaWebVersion } from '@whiskeysockets/baileys';
 import pino from 'pino';
-import { createSharedAuthStateLoader, getAuthRecoveryAction } from './auth-state.js';
+import { createSharedAuthStateLoader, getAuthRecoveryAction, isPairingReadyForPhoneCode } from './auth-state.js';
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
 const initialHttpPort = Number(process.env.PORT || process.env.HTTP_PORT || 8080);
@@ -406,15 +406,18 @@ async function startWhatsApp() {
         saveCreds().catch(error => logger.error(error, 'Falha ao salvar credenciais no armazenamento do A10s'));
       });
 
-      sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
-        // Pairing-code login does not require a QR event. Baileys emits
-        // connection='connecting' when its socket is ready to begin pairing.
+      sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
         if (connection === 'connecting' && !state.creds.registered) {
+          connectionStatus = 'connecting';
+        }
+
+        // Baileys emits qr only after receiving and acknowledging pair-device.
+        // It is used only as an internal readiness signal; no QR is rendered or printed.
+        if (isPairingReadyForPhoneCode(qr, state.creds.registered)) {
           pairingReady = true;
           connectionStatus = 'awaiting_pairing';
           logger.info('WhatsApp pronto para gerar código de pareamento.');
         }
-
 
         if (connection === 'open') {
           connectionStatus = 'connected';
