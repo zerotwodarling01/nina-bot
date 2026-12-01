@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { patchBaileysUploadTimeout, patchBaileysPairingNotification } from '../scripts/patch-baileys-timeout.js';
+import { patchBaileysUploadTimeout } from '../scripts/patch-baileys-timeout.js';
+import * as patchModule from '../scripts/patch-baileys-timeout.js';
 
 test('extends the upstream 30-second pre-key timeout to 120 seconds', () => {
   const source = [
@@ -64,7 +65,14 @@ test('installed Baileys exports the socket factory and live WA version helper', 
 });
 
 
+function getPairingNotificationPatcher() {
+  const patcher = patchModule.patchBaileysPairingNotification;
+  assert.equal(typeof patcher, 'function');
+  return patcher;
+}
+
 test('skips incomplete link-code notifications before reading cryptographic buffers', () => {
+  const patchBaileysPairingNotification = getPairingNotificationPatcher();
   const source = [
     'function processNotification(node) {',
     '  switch (node.type) {',
@@ -76,7 +84,7 @@ test('skips incomplete link-code notifications before reading cryptographic buff
     "      return 'privacy';",
     '  }',
     '}'
-  ].join('\\n');
+  ].join('\n');
 
   const patched = patchBaileysPairingNotification(source);
   const calls = [];
@@ -105,17 +113,19 @@ test('skips incomplete link-code notifications before reading cryptographic buff
 });
 
 test('does not patch the link-code notification guard twice', () => {
+  const patchBaileysPairingNotification = getPairingNotificationPatcher();
   const source = [
     "case 'link_code_companion_reg':",
     "  const linkCodeCompanionReg = getBinaryNodeChild(node, 'link_code_companion_reg');",
     "  const ref = toRequiredBuffer(getBinaryNodeChildBuffer(linkCodeCompanionReg, 'link_code_pairing_ref'));"
-  ].join('\\n');
+  ].join('\n');
   const patched = patchBaileysPairingNotification(source);
 
   assert.equal(patchBaileysPairingNotification(patched), patched);
 });
 
 test('fails closed when the link-code notification structure changes', () => {
+  const patchBaileysPairingNotification = getPairingNotificationPatcher();
   assert.throws(
     () => patchBaileysPairingNotification("case 'link_code_companion_reg': break;"),
     /Expected exactly one link_code_companion_reg handler/
