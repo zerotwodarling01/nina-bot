@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as authState from '../src/auth-state.js';
 import { createSharedAuthStateLoader } from '../src/auth-state.js';
+
+test('loggedOut requires fresh auth even when the session was not registered', () => {
+  assert.equal(typeof authState.getAuthRecoveryAction, 'function');
+  assert.equal(authState.getAuthRecoveryAction(401, 401), 'reset');
+  assert.equal(authState.getAuthRecoveryAction(408, 401), 'reconnect');
+});
 
 test('shares one in-flight auth-state load between concurrent callers', async () => {
   let calls = 0;
