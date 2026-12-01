@@ -5,7 +5,7 @@ export function createSharedAuthStateLoader(load) {
 
   let statePromise;
 
-  return function loadSharedAuthState() {
+  function loadSharedAuthState() {
     if (!statePromise) {
       const pendingLoad = Promise.resolve().then(load);
       statePromise = pendingLoad;
@@ -16,5 +16,11 @@ export function createSharedAuthStateLoader(load) {
     }
 
     return statePromise;
+  }
+
+  loadSharedAuthState.reset = () => {
+    statePromise = undefined;
   };
+
+  return loadSharedAuthState;
 }
