@@ -44,9 +44,7 @@ Se o processo Hostless reiniciar, a Nina recupera o estado do A10s quando a cone
 
 ## Pareamento
 
-Painel: https://nina-bot.hostless.app/
-
-O formulário envia o número ao endpoint `POST /api/pairing/request`, protegido pelo mesmo `A10S_TOKEN` usado na conexão com o A10s. O próprio Baileys no Hostless gera o código de pareamento; o A10s não executa Baileys nem comandos.
+Não existe painel web. Se for necessário parear uma sessão nova, o endpoint `POST /api/pairing/request` continua disponível e exige o mesmo `A10S_TOKEN` no cabeçalho `Authorization: Bearer ...`. O próprio Baileys no Hostless gera o código; o A10s não executa Baileys nem comandos.
 
 ## Comandos
 
@@ -54,7 +52,6 @@ O formulário envia o número ao endpoint `POST /api/pairing/request`, protegido
 
 ## Rotas
 
-- `GET /` e `GET /login`: painel de pareamento.
 - `GET /health`: estado do servidor e conexão A10s.
 - `POST /api/pairing/request`: solicita código de pareamento.
 - `/a10s`: WebSocket do agente local.
@@ -62,6 +59,6 @@ O formulário envia o número ao endpoint `POST /api/pairing/request`, protegido
 ## Segurança
 
 - Use WSS fora de ambientes locais.
-- O mesmo `A10S_TOKEN` autentica a conexão do A10s e o acesso ao formulário de pareamento.
+- O mesmo `A10S_TOKEN` autentica a conexão do A10s e o endpoint de pareamento.
 - Nunca registre tokens, credenciais ou conteúdo das keys nos logs.
 - Não habilite persistência em disco no Hostless.
