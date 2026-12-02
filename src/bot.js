@@ -95,9 +95,13 @@ export async function startNinaBot({ snapshot, persistChanges }) {
       if (connection === "open") console.log("[Nina] WhatsApp conectado.");
       if (connection !== "close") return;
 
-      console.log("[Nina] Conexão WhatsApp encerrada.");
+      const disconnectError = lastDisconnect?.error;
+      const statusCode = disconnectError?.output?.statusCode;
+      const disconnectMessage = disconnectError?.message || "motivo não informado";
+      console.log(
+        `[Nina] Conexão WhatsApp encerrada. Código: ${statusCode ?? "desconhecido"}. Motivo: ${disconnectMessage}`
+      );
       if (activeSocket === socket) activeSocket = null;
-      const statusCode = lastDisconnect?.error?.output?.statusCode;
       if (statusCode === 401) {
         console.error("[Nina] Sessão desconectada. É necessário parear novamente.");
         return;
