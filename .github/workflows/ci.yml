@@ -33,16 +33,12 @@ jobs:
             sleep 1
           done
           grep -q '"ok":true' /tmp/nina-health.json
-          grep -q 'Nina Bot' <(curl --silent http://127.0.0.1:3187/)
+          ROOT_STATUS=$(curl --silent --output /tmp/nina-root.json --write-out '%{http_code}' http://127.0.0.1:3187/)
+          test "$ROOT_STATUS" = "404"
+          grep -q '"error":"not_found"' /tmp/nina-root.json
           node --input-type=module <<'NODE'
           import assert from "node:assert/strict";
-          import vm from "node:vm";
           import WebSocket from "ws";
-          const page = await (await fetch("http://127.0.0.1:3187/")).text();
-          const scriptStart = page.indexOf("<script>");
-          const scriptEnd = page.indexOf("</script>", scriptStart);
-          assert.ok(scriptStart >= 0 && scriptEnd > scriptStart, "login page script missing");
-          new vm.Script(page.slice(scriptStart + 8, scriptEnd));
           const socket = new WebSocket("ws://127.0.0.1:3187/a10s");
           const next = () => new Promise((resolve, reject) => {
             const timer = setTimeout(() => reject(new Error("message timeout")), 5000);
