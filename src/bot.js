@@ -1,4 +1,4 @@
-import makeWASocket, { Browsers, BufferJSON, fetchLatestWaWebVersion, initAuthCreds, proto } from "@whiskeysockets/baileys";
+import makeWASocket, { Browsers, BufferJSON, initAuthCreds, proto } from "@whiskeysockets/baileys";
 import pino from "pino";
 
 let activeSocket = null;
@@ -73,9 +73,9 @@ export async function startNinaBot({ snapshot, persistChanges }) {
     await persistChanges([{ op: "set", scope: "creds", value: encode(creds) }]);
   }
 
-  const buildSocket = async () => {
-    const { version, isLatest } = await fetchLatestWaWebVersion();
-    console.log(`[Nina] WhatsApp Web: ${version.join(".")} (${isLatest ? "versão ao vivo" : "versão de fallback"})`);
+  const buildSocket = () => {
+    const version = [2, 3000, 1056670190];
+    console.log(`[Nina] WhatsApp Web fixado manualmente: ${version.join(".")}`);
 
     const socket = makeWASocket({
       auth: { creds, keys },
