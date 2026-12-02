@@ -1,4 +1,4 @@
-import makeWASocket, { Browsers, BufferJSON, initAuthCreds, proto } from "@whiskeysockets/baileys";
+import makeWASocket, { Browsers, BufferJSON, fetchLatestWaWebVersion, initAuthCreds, proto } from "@whiskeysockets/baileys";
 import pino from "pino";
 
 let activeSocket = null;
@@ -34,6 +34,12 @@ export async function startNinaBot({ snapshot, persistChanges }) {
   const creds = restored.creds || initAuthCreds();
   const keyData = restored.keys && typeof restored.keys === "object" ? restored.keys : {};
   const logger = pino({ level: process.env.LOG_LEVEL || "silent" });
+  const latest = await fetchLatestWaWebVersion();
+  const version = latest.version;
+  if (!Array.isArray(version) || version.length !== 3 || version.some((part) => !Number.isInteger(part))) {
+    throw new Error("versão do WhatsApp Web inválida");
+  }
+  console.log(`[Nina] WhatsApp Web atual: ${version.join(".")}`);
   activeCreds = creds;
 
   const keys = {
@@ -74,8 +80,7 @@ export async function startNinaBot({ snapshot, persistChanges }) {
   }
 
   const buildSocket = () => {
-    const version = [2, 3000, 1056670190];
-    console.log(`[Nina] WhatsApp Web fixado manualmente: ${version.join(".")}`);
+    console.log(`[Nina] usando WhatsApp Web: ${version.join(".")}`);
 
     const socket = makeWASocket({
       auth: { creds, keys },
