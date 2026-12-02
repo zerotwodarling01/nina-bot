@@ -24,7 +24,7 @@ Requer Node.js 20 ou superior.
 Configure no Hostless:
 
 - `A10S_TOKEN`: segredo compartilhado com o agente A10s.
-- `PORT`: porta fornecida pelo Hostless.
+- `PORT`: porta interna do servidor. No Hostless, use `8000` (ou a variável `PORT` fornecida pela plataforma).
 - `LOG_LEVEL`: nível de log do Pino. O padrão é `silent`.
 
 Não coloque tokens no código, no GitHub ou em URLs.
