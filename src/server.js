@@ -3,7 +3,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { WebSocket, WebSocketServer } from "ws";
 import { startNinaBot, requestPairingCode } from "./bot.js";
 
-const PORT = Number(process.env.PORT || 3000);
+const PORT = Number(process.env.PORT || 8000);
 const HOST = "0.0.0.0";
 const A10S_TOKEN = process.env.A10S_TOKEN;
 const PUBLIC_BASE_URL = "https://nina-bot.hostless.app";
