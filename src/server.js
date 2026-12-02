@@ -109,126 +109,8 @@ function rejectPairingsForSocket(websocket, reason) {
   }
 }
 
-const loginPage = String.raw`<!doctype html>
-<html lang="pt-BR">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#100d19">
-  <title>Nina Bot | Login</title>
-  <style>
-    :root{color-scheme:dark;font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
-    *{box-sizing:border-box}
-    body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:radial-gradient(ellipse at 15% 10%,#44264e 0,transparent 42%),radial-gradient(ellipse at 90% 90%,#242c56 0,transparent 42%),#100d19;color:#f8f4ff}
-    .panel{width:min(100%,440px);padding:34px;border:1px solid #ffffff20;border-radius:24px;background:#191522eF;box-shadow:0 24px 80px #0008;backdrop-filter:blur(18px)}
-    .mark{width:54px;height:54px;display:grid;place-items:center;border-radius:18px;background:linear-gradient(135deg,#f2a5dc,#a98cff);color:#24172d;font-size:27px;font-weight:900}
-    h1{margin:20px 0 6px;font-size:30px;letter-spacing:-1px}
-    .sub{margin:0 0 28px;color:#bdb3ca;line-height:1.5}
-    label{display:block;margin:17px 0 8px;color:#e8dff0;font-size:13px;font-weight:650}
-    input{width:100%;padding:14px 15px;border:1px solid #ffffff25;border-radius:12px;outline:none;background:#100d19;color:#fff;font-size:15px}
-    input:focus{border-color:#d99bd6;box-shadow:0 0 0 3px #d99bd622}
-    button{width:100%;margin-top:22px;padding:15px;border:0;border-radius:12px;background:linear-gradient(100deg,#efa6d8,#b8a1ff);color:#21152b;font-size:15px;font-weight:800;cursor:pointer}
-    button:disabled{opacity:.55;cursor:wait}
-    .status{display:none;margin-top:18px;padding:13px;border-radius:12px;background:#ffffff0c;color:#ded4e8;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
-    .status.show{display:block}.status.error{border:1px solid #ff879055;color:#ffb4bc}.status.success{border:1px solid #a7e6c455;color:#b9f3d0}
-    .code{display:block;margin-top:8px;font-size:25px;font-weight:850;letter-spacing:5px;color:#fff;text-align:center}
-    .foot{margin:22px 0 0;text-align:center;color:#8f849b;font-size:11px}
-  </style>
-</head>
-<body>
-  <main class="panel">
-    <div class="mark">N</div>
-    <h1>Nina Bot</h1>
-    <p class="sub">Acesse o painel e gere seu código de pareamento do WhatsApp.</p>
-    <form id="login-form">
-      <label for="access-token">Token de acesso</label>
-      <input id="access-token" type="password" autocomplete="off" placeholder="Seu token de acesso" required>
-      <label for="phone">Número do WhatsApp</label>
-      <input id="phone" type="tel" inputmode="numeric" autocomplete="tel" placeholder="Ex.: 5598999999999" maxlength="20" required>
-      <button id="submit" type="submit">Gerar código de pareamento</button>
-    </form>
-    <div id="status" class="status" role="status" aria-live="polite"></div>
-    <p class="foot">Conexão segura • Nina Bot</p>
-  </main>
-  <script>
-    const API_BASE_URL = "https://nina-bot.hostless.app";
-    const form = document.getElementById("login-form");
-    const button = document.getElementById("submit");
-    const statusBox = document.getElementById("status");
-
-    function showStatus(message, type) {
-      statusBox.className = "status show " + (type || "");
-      statusBox.textContent = message;
-    }
-
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const token = document.getElementById("access-token").value.trim();
-      const phoneNumber = document.getElementById("phone").value.replace(/\D/g, "");
-
-      if (!/^\d{8,15}$/.test(phoneNumber)) {
-        showStatus("Informe o número com DDI e DDD, usando somente números.", "error");
-        return;
-      }
-
-      button.disabled = true;
-      button.textContent = "Solicitando código...";
-      showStatus("Aguardando resposta do A10s...", "");
-
-      try {
-        const response = await fetch(API_BASE_URL + "/api/pairing/request", {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "authorization": "Bearer " + token
-          },
-          body: JSON.stringify({ phoneNumber })
-        });
-        const result = await response.json().catch(() => ({}));
-
-        if (!response.ok) {
-          const messages = {
-            unauthorized: "Token de acesso inválido.",
-            a10s_offline: "O A10s está desconectado do servidor.",
-            whatsapp_offline: "O WhatsApp ainda não está pronto. Aguarde a conexão com o A10s.",
-            pairing_timeout: "O A10s não respondeu a tempo. Tente novamente.",
-            pairing_failed: "Não foi possível gerar o código de pareamento.",
-            too_many_pairing_requests: "Muitas solicitações simultâneas. Aguarde um pouco e tente novamente."
-          };
-          throw new Error(messages[result.error] || "Falha ao solicitar o código.");
-        }
-
-        statusBox.className = "status show success";
-        statusBox.textContent = "Código de pareamento:";
-        const code = document.createElement("strong");
-        code.className = "code";
-        code.textContent = result.code;
-        statusBox.appendChild(code);
-      } catch (error) {
-        showStatus(error.message || "Erro de conexão com o servidor.", "error");
-      } finally {
-        button.disabled = false;
-        button.textContent = "Gerar código de pareamento";
-      }
-    });
-  </script>
-</body>
-</html>`;
-
 const server = http.createServer(async (request, response) => {
   const pathname = new URL(request.url || "/", PUBLIC_BASE_URL).pathname;
-
-  if (request.method === "GET" && (pathname === "/" || pathname === "/login")) {
-    response.writeHead(200, {
-      "content-type": "text/html; charset=utf-8",
-      "cache-control": "no-store",
-      "content-security-policy": "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' https://nina-bot.hostless.app; base-uri 'none'; frame-ancestors 'none'",
-      "x-content-type-options": "nosniff",
-      "referrer-policy": "no-referrer"
-    });
-    response.end(loginPage);
-    return;
-  }
 
   if (request.method === "GET" && pathname === "/health") {
     return sendJson(response, 200, {
@@ -491,7 +373,6 @@ websocketServer.on("connection", (websocket) => {
 
 server.listen(PORT, HOST, () => {
   console.log("[Nina] Servidor ativo em " + HOST + ":" + PORT);
-  console.log("[Nina] Painel: " + PUBLIC_BASE_URL + "/");
   console.log("[Nina] Health check: " + PUBLIC_BASE_URL + "/health");
   console.log("[Nina] WebSocket do A10s: wss://nina-bot.hostless.app/a10s");
 });
