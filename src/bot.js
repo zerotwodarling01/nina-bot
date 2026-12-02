@@ -1,4 +1,4 @@
-import makeWASocket, { Browsers, BufferJSON, initAuthCreds, proto } from "@whiskeysockets/baileys";
+import makeWASocket, { Browsers, BufferJSON, fetchLatestWaWebVersion, initAuthCreds, proto } from "@whiskeysockets/baileys";
 import pino from "pino";
 
 let activeSocket = null;
@@ -73,9 +73,13 @@ export async function startNinaBot({ snapshot, persistChanges }) {
     await persistChanges([{ op: "set", scope: "creds", value: encode(creds) }]);
   }
 
-  const buildSocket = () => {
+  const buildSocket = async () => {
+    const { version, isLatest } = await fetchLatestWaWebVersion();
+    console.log(`[Nina] WhatsApp Web: ${version.join(".")} (${isLatest ? "versão ao vivo" : "versão de fallback"})`);
+
     const socket = makeWASocket({
       auth: { creds, keys },
+      version,
       logger,
       browser: Browsers.ubuntu("Chrome"),
       printQRInTerminal: false,
@@ -107,9 +111,10 @@ export async function startNinaBot({ snapshot, persistChanges }) {
         return;
       }
 
+      const retryDelay = statusCode === 405 ? 30_000 : 3000;
       const retry = setTimeout(() => {
-        if (!activeSocket) buildSocket();
-      }, 3000);
+        if (!activeSocket) void buildSocket();
+      }, retryDelay);
       retry.unref?.();
     });
 
