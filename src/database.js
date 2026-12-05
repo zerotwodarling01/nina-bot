@@ -38,19 +38,9 @@ export async function initializeDatabase() {
 
 export async function loadAuthState() {
   const { rows } = await pool.query(
-    "SELECT scope, key_type, key_id, value FROM nina_auth_state"
+    "SELECT value FROM nina_auth_state WHERE scope = 'creds' AND key_type = '' AND key_id = '' LIMIT 1"
   );
-
-  const state = { creds: null, keys: {} };
-  for (const row of rows) {
-    if (row.scope === "creds") {
-      state.creds = row.value;
-    } else if (row.scope === "key") {
-      if (!state.keys[row.key_type]) state.keys[row.key_type] = {};
-      state.keys[row.key_type][row.key_id] = row.value;
-    }
-  }
-  return state;
+  return { creds: rows[0]?.value ?? null };
 }
 
 export async function getAuthKeys(type, ids) {
