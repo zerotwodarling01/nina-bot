@@ -1,378 +1,186 @@
 import http from "node:http";
-import { randomUUID, timingSafeEqual } from "node:crypto";
-import { WebSocket, WebSocketServer } from "ws";
-import { startNinaBot, requestPairingCode } from "./bot.js";
+import { timingSafeEqual } from "node:crypto";
+import { requestPairingCode, getBotStatus } from "./bot.js";
 
 const PORT = Number(process.env.PORT || 8000);
 const HOST = "0.0.0.0";
-const A10S_TOKEN = process.env.A10S_TOKEN;
-const PUBLIC_BASE_URL = "https://nina-bot.hostless.app";
-const PAIRING_TIMEOUT_MS = 30_000;
-const MAX_BODY_BYTES = 2_048;
-const MAX_PENDING_PAIRINGS = 10;
-const MAX_STORAGE_ENTRIES = 1_000;
-const MAX_STORAGE_VALUE_BYTES = 256 * 1_024;
-const MAX_STORAGE_TOTAL_BYTES = 4 * 1_024 * 1_024;
-
-if (!A10S_TOKEN) {
-  console.error("[Nina] A10S_TOKEN não foi configurado.");
-  process.exit(1);
-}
-
-if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
-  console.error("[Nina] PORT inválida.");
-  process.exit(1);
-}
-
-const memoryStore = new Map();
-const memoryStoreSizes = new Map();
-let memoryStoreTotalBytes = 0;
-const pendingStorageWrites = new Map();
-let authSnapshot = null;
-let storageRevision = 0;
-let botStarted = false;
-let storageWriteQueue = Promise.resolve();
-let activeA10sSocket = null;
+const PAIRING_ACCESS_TOKEN = process.env.PAIRING_ACCESS_TOKEN;
+const MAX_BODY_BYTES = 2048;
 const startedAt = Date.now();
+
+if (!PAIRING_ACCESS_TOKEN || PAIRING_ACCESS_TOKEN.length < 24) {
+  throw new Error("PAIRING_ACCESS_TOKEN precisa ter pelo menos 24 caracteres.");
+}
+if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
+  throw new Error("PORT inválida.");
+}
 
 function sendJson(response, statusCode, payload) {
   response.writeHead(statusCode, {
     "content-type": "application/json; charset=utf-8",
-    "cache-control": "no-store"
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff"
   });
   response.end(JSON.stringify(payload));
 }
 
-function safeTokenEqual(suppliedToken, expectedToken) {
-  if (typeof suppliedToken !== "string") return false;
-  const supplied = Buffer.from(suppliedToken);
-  const expected = Buffer.from(expectedToken);
+function tokenMatches(request) {
+  const header = request.headers.authorization;
+  if (typeof header !== "string" || !header.startsWith("Bearer ")) return false;
+  const supplied = Buffer.from(header.slice(7));
+  const expected = Buffer.from(PAIRING_ACCESS_TOKEN);
   return supplied.length === expected.length && timingSafeEqual(supplied, expected);
-}
-
-function hasBearerToken(request, expectedToken) {
-  const authorization = request.headers.authorization;
-  if (typeof authorization !== "string" || !authorization.startsWith("Bearer ")) {
-    return false;
-  }
-  return safeTokenEqual(authorization.slice(7), expectedToken);
 }
 
 function readJsonBody(request) {
   return new Promise((resolve, reject) => {
     let body = "";
     let size = 0;
-    let tooLarge = false;
-
     request.on("data", (chunk) => {
-      if (tooLarge) return;
-
       size += chunk.length;
       if (size > MAX_BODY_BYTES) {
-        tooLarge = true;
         reject(Object.assign(new Error("payload_too_large"), { statusCode: 413 }));
+        request.destroy();
         return;
       }
       body += chunk.toString("utf8");
     });
-
     request.on("end", () => {
-      if (tooLarge) return;
-
       try {
         resolve(JSON.parse(body || "{}"));
       } catch {
         reject(Object.assign(new Error("invalid_json"), { statusCode: 400 }));
       }
     });
-
     request.on("error", reject);
   });
 }
 
-function settlePairing(requestId, error, result, sourceSocket = null) {
-  const pending = pendingPairings.get(requestId);
-  if (!pending || (sourceSocket && pending.socket !== sourceSocket)) return;
+const pairingPage = `<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f5e9f4">
+<title>Nina Bot | Conectar WhatsApp</title>
+<style>
+:root{color-scheme:light;--pink:#d85b9b;--ink:#292333;--muted:#746d7b;--line:#eadde8}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:radial-gradient(circle at 15% 10%,#ffe3f1,transparent 38%),radial-gradient(circle at 90% 90%,#e9e2ff,transparent 38%),#faf7fb;font:16px system-ui,-apple-system,sans-serif;color:var(--ink)}
+main{width:min(100%,440px);background:#fff;border:1px solid var(--line);border-radius:24px;padding:30px;box-shadow:0 18px 60px #4a294014}
+.logo{width:54px;height:54px;border-radius:18px;background:#fce7f2;display:grid;place-items:center;font-size:27px;margin-bottom:18px}
+h1{font-size:25px;margin:0 0 8px}p{color:var(--muted);line-height:1.5;margin:0 0 22px}
+label{display:block;font-size:13px;font-weight:700;margin:16px 0 7px}
+input{width:100%;border:1px solid var(--line);border-radius:12px;padding:13px 14px;font:inherit;outline:none}
+input:focus{border-color:var(--pink);box-shadow:0 0 0 3px #d85b9b20}
+button{width:100%;border:0;border-radius:12px;background:var(--pink);color:white;font-weight:700;font-size:15px;padding:14px;margin-top:20px;cursor:pointer}
+button:disabled{opacity:.6;cursor:wait}
+#status{min-height:24px;margin-top:16px;font-size:14px;color:var(--muted)}
+#code{display:none;margin-top:14px;border:1px dashed #d85b9b;border-radius:14px;background:#fff6fa;padding:17px;text-align:center}
+#code strong{display:block;font-size:27px;letter-spacing:5px;color:#a52c70;margin:5px 0}
+small{display:block;color:var(--muted);line-height:1.5;margin-top:18px}
+</style>
+</head>
+<body>
+<main>
+<div class="logo">🩷</div>
+<h1>Conectar à Nina Bot</h1>
+<p>Informe o token de acesso e o número do WhatsApp com código do país e DDD. A Nina vai gerar seu código de pareamento.</p>
+<form id="pair-form">
+<label for="token">Token de acesso</label>
+<input id="token" type="password" autocomplete="off" required minlength="24" placeholder="Seu token de pareamento">
+<label for="phone">Número do WhatsApp</label>
+<input id="phone" type="tel" inputmode="numeric" autocomplete="tel" required placeholder="5511999999999">
+<button id="submit" type="submit">Gerar código de pareamento</button>
+</form>
+<div id="status" role="status" aria-live="polite"></div>
+<div id="code"><span>Digite este código no WhatsApp</span><strong id="code-value"></strong></div>
+<small>O token não é salvo no navegador. Use esta página somente no endereço oficial da sua Nina Bot.</small>
+</main>
+<script>
+const form=document.querySelector("#pair-form"),button=document.querySelector("#submit"),status=document.querySelector("#status"),codeBox=document.querySelector("#code"),codeValue=document.querySelector("#code-value");
+form.addEventListener("submit",async event=>{
+ event.preventDefault();button.disabled=true;codeBox.style.display="none";status.textContent="Solicitando código...";
+ const token=document.querySelector("#token").value.trim(),phone=document.querySelector("#phone").value.replace(/\D/g,"");
+ try{
+  const response=await fetch("/api/pairing/request",{method:"POST",headers:{"content-type":"application/json","authorization":"Bearer "+token},body:JSON.stringify({phoneNumber:phone})});
+  const data=await response.json();
+  if(!response.ok)throw new Error(data.error||"pairing_failed");
+  codeValue.textContent=data.code;codeBox.style.display="block";status.textContent="Código gerado. Use-o no WhatsApp para concluir o pareamento.";
+ }catch(error){
+  const messages={unauthorized:"Token de acesso inválido.",invalid_phone_number:"Confira o número e inclua país e DDD.",whatsapp_offline:"A Nina ainda está conectando ao WhatsApp. Tente novamente em instantes.",already_registered:"Esta sessão já está pareada.",pairing_failed:"Não foi possível gerar o código agora."};
+  status.textContent=messages[error.message]||"Falha ao solicitar o código.";
+ }finally{button.disabled=false;}
+});
+</script>
+</body>
+</html>`;
 
-  clearTimeout(pending.timeout);
-  pendingPairings.delete(requestId);
+export function createHttpServer() {
+  return http.createServer(async (request, response) => {
+    const pathname = new URL(request.url || "/", "http://localhost").pathname;
 
-  if (error) pending.reject(error);
-  else pending.resolve(result);
-}
-
-function rejectPairingsForSocket(websocket, reason) {
-  for (const [requestId, pending] of pendingPairings) {
-    if (pending.socket === websocket) {
-      settlePairing(requestId, new Error(reason));
-    }
-  }
-}
-
-const server = http.createServer(async (request, response) => {
-  const pathname = new URL(request.url || "/", PUBLIC_BASE_URL).pathname;
-
-  if (request.method === "GET" && pathname === "/health") {
-    return sendJson(response, 200, {
-      ok: true,
-      service: "nina-bot",
-      a10sConnected: Boolean(activeA10sSocket && activeA10sSocket.readyState === WebSocket.OPEN),
-      uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000)
-    });
-  }
-
-  if (request.method === "POST" && pathname === "/api/pairing/request") {
-    if (!hasBearerToken(request, A10S_TOKEN)) {
-      return sendJson(response, 401, { ok: false, error: "unauthorized" });
-    }
-
-    let payload;
-    try {
-      payload = await readJsonBody(request);
-    } catch (error) {
-      return sendJson(response, error.statusCode || 400, {
-        ok: false,
-        error: error.message === "payload_too_large" ? "payload_too_large" : "invalid_json"
+    if (request.method === "GET" && pathname === "/") {
+      response.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
       });
-    }
-
-    const phoneNumber = payload && typeof payload === "object" && !Array.isArray(payload)
-      && typeof payload.phoneNumber === "string"
-      ? payload.phoneNumber.replace(/\D/g, "")
-      : "";
-
-    if (!/^\d{8,15}$/.test(phoneNumber)) {
-      return sendJson(response, 400, { ok: false, error: "invalid_phone_number" });
-    }
-
-    try {
-      const code = await requestPairingCode(phoneNumber);
-      return sendJson(response, 200, { ok: true, code });
-    } catch (error) {
-      const unavailable = error.message === "whatsapp_offline";
-      const alreadyRegistered = error.message === "already_registered";
-      return sendJson(response, unavailable ? 503 : 502, {
-        ok: false,
-        error: unavailable ? "whatsapp_offline" : alreadyRegistered ? "already_registered" : "pairing_failed"
-      });
-    }
-  }
-
-  return sendJson(response, 404, { ok: false, error: "not_found" });
-});
-
-function sendA10s(websocket, payload) {
-  if (!websocket || websocket.readyState !== WebSocket.OPEN) return false;
-  websocket.send(JSON.stringify(payload));
-  return true;
-}
-
-function cloneJson(value) {
-  return JSON.parse(JSON.stringify(value));
-}
-
-function applySnapshotChanges(changes) {
-  if (!authSnapshot) authSnapshot = { version: 1, creds: null, keys: {} };
-  if (!authSnapshot.keys) authSnapshot.keys = {};
-  for (const change of changes) {
-    if (change.scope === "creds" && change.op === "set") {
-      authSnapshot.creds = change.value;
-      continue;
-    }
-    if (change.scope !== "keys") continue;
-    if (!authSnapshot.keys[change.type]) authSnapshot.keys[change.type] = {};
-    if (change.op === "delete") {
-      delete authSnapshot.keys[change.type][change.id];
-      if (Object.keys(authSnapshot.keys[change.type]).length === 0) delete authSnapshot.keys[change.type];
-    } else if (change.op === "set") {
-      authSnapshot.keys[change.type][change.id] = change.value;
-    }
-  }
-}
-
-function makeSnapshotDiff(remoteState, localState) {
-  const changes = [];
-  if (JSON.stringify(remoteState?.creds ?? null) !== JSON.stringify(localState?.creds ?? null) && localState?.creds) {
-    changes.push({ op: "set", scope: "creds", value: localState.creds });
-  }
-  const remoteKeys = remoteState?.keys || {};
-  const localKeys = localState?.keys || {};
-  for (const type of new Set([...Object.keys(remoteKeys), ...Object.keys(localKeys)])) {
-    const before = remoteKeys[type] || {};
-    const after = localKeys[type] || {};
-    for (const id of Object.keys(before)) {
-      if (!Object.hasOwn(after, id)) changes.push({ op: "delete", scope: "keys", type, id });
-    }
-    for (const [id, value] of Object.entries(after)) {
-      if (JSON.stringify(before[id]) !== JSON.stringify(value)) {
-        changes.push({ op: "set", scope: "keys", type, id, value });
-      }
-    }
-  }
-  return changes;
-}
-
-function persistChanges(changes) {
-  storageWriteQueue = storageWriteQueue.catch(() => {}).then(async () => {
-    applySnapshotChanges(changes);
-    const websocket = activeA10sSocket;
-    if (!websocket || websocket.readyState !== WebSocket.OPEN) return;
-
-    const id = randomUUID();
-    const revision = ++storageRevision;
-    await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        pendingStorageWrites.delete(id);
-        reject(new Error("a10s_storage_timeout"));
-      }, 20_000);
-      pendingStorageWrites.set(id, { resolve, reject, timeout, socket: websocket });
-      if (!sendA10s(websocket, { type: "storage:patch", id, revision, changes })) {
-        clearTimeout(timeout);
-        pendingStorageWrites.delete(id);
-        reject(new Error("a10s_disconnected"));
-      }
-    });
-  });
-  return storageWriteQueue;
-}
-
-function rejectStorageWrites(websocket, reason) {
-  for (const [id, pending] of pendingStorageWrites) {
-    if (pending.socket !== websocket) continue;
-    clearTimeout(pending.timeout);
-    pendingStorageWrites.delete(id);
-    pending.reject(new Error(reason));
-  }
-}
-
-const websocketServer = new WebSocketServer({
-  noServer: true,
-  maxPayload: 8 * 1024 * 1024
-});
-
-server.on("upgrade", (request, socket, head) => {
-  const pathname = new URL(request.url || "/", PUBLIC_BASE_URL).pathname;
-  if (pathname !== "/a10s") {
-    socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
-    socket.destroy();
-    return;
-  }
-  websocketServer.handleUpgrade(request, socket, head, (websocket) => {
-    websocketServer.emit("connection", websocket, request);
-  });
-});
-
-websocketServer.on("connection", (websocket) => {
-  let authenticated = false;
-  let receivedSnapshot = false;
-  const authTimeout = setTimeout(() => {
-    if (!authenticated) websocket.close(4003, "authentication timeout");
-  }, 10_000);
-
-  websocket.on("message", async (rawMessage) => {
-    let message;
-    try {
-      message = JSON.parse(rawMessage.toString());
-    } catch {
-      sendA10s(websocket, { type: "error", code: "invalid_json" });
-      return;
-    }
-    if (!message || typeof message !== "object" || Array.isArray(message)) {
-      sendA10s(websocket, { type: "error", code: "invalid_message" });
+      response.end(pairingPage);
       return;
     }
 
-    if (!authenticated) {
-      if (message.type !== "auth" || !safeTokenEqual(message.token, A10S_TOKEN) ||
-          message.client !== "a10s-auth-local-zap" || message.protocol !== 1) {
-        sendA10s(websocket, { type: "auth:error" });
-        websocket.close(4003, "authentication failed");
+    if (request.method === "GET" && pathname === "/health") {
+      sendJson(response, 200, {
+        ok: true,
+        service: "nina-bot",
+        database: "connected",
+        ...getBotStatus(),
+        uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000)
+      });
+      return;
+    }
+
+    if (request.method === "POST" && pathname === "/api/pairing/request") {
+      if (!tokenMatches(request)) {
+        sendJson(response, 401, { ok: false, error: "unauthorized" });
         return;
       }
-      clearTimeout(authTimeout);
-      authenticated = true;
-      if (activeA10sSocket && activeA10sSocket !== websocket) {
-        rejectStorageWrites(activeA10sSocket, "a10s_replaced");
-        activeA10sSocket.close(4001, "Replaced by a newer A10s connection");
-      }
-      activeA10sSocket = websocket;
-      console.log("[Nina] A10s autenticado.");
-      sendA10s(websocket, { type: "auth:ok" });
-      return;
-    }
 
-    if (websocket !== activeA10sSocket) return;
-
-    if (message.type === "storage:snapshot") {
-      if (receivedSnapshot || !message.state || typeof message.state !== "object" ||
-          !message.state.keys || typeof message.state.keys !== "object" ||
-          !Number.isSafeInteger(message.revision) || message.revision < 0) {
-        sendA10s(websocket, { type: "error", code: "invalid_snapshot" });
-        websocket.close(4002, "invalid snapshot");
+      let payload;
+      try {
+        payload = await readJsonBody(request);
+      } catch (error) {
+        sendJson(response, error.statusCode || 400, {
+          ok: false,
+          error: error.message === "payload_too_large" ? "payload_too_large" : "invalid_json"
+        });
         return;
       }
-      receivedSnapshot = true;
-      const remoteState = cloneJson(message.state);
-      storageRevision = Math.max(storageRevision, message.revision);
+
+      const phoneNumber = payload && typeof payload === "object" && !Array.isArray(payload) &&
+        typeof payload.phoneNumber === "string" ? payload.phoneNumber.replace(/\D/g, "") : "";
+
+      if (!/^\d{8,15}$/.test(phoneNumber)) {
+        sendJson(response, 400, { ok: false, error: "invalid_phone_number" });
+        return;
+      }
 
       try {
-        if (!botStarted) {
-          authSnapshot = remoteState;
-          await startNinaBot({ snapshot: authSnapshot, persistChanges });
-          botStarted = true;
-        } else {
-          const differences = makeSnapshotDiff(remoteState, authSnapshot);
-          if (differences.length) await persistChanges(differences);
-        }
-        sendA10s(websocket, { type: "storage:ready", revision: storageRevision });
-        console.log("[Nina] Keys sincronizadas; bot inicializado.");
+        const code = await requestPairingCode(phoneNumber);
+        sendJson(response, 200, { ok: true, code });
       } catch (error) {
-        console.error("[Nina] Falha ao iniciar/sincronizar o bot:", error.message);
-        sendA10s(websocket, { type: "error", code: "storage_sync_failed" });
+        const unavailable = error.message === "whatsapp_offline";
+        const registered = error.message === "already_registered";
+        sendJson(response, unavailable ? 503 : registered ? 409 : 502, {
+          ok: false,
+          error: unavailable ? "whatsapp_offline" : registered ? "already_registered" : "pairing_failed"
+        });
       }
       return;
     }
 
-    if (message.type === "storage:ack") {
-      const pending = typeof message.id === "string" ? pendingStorageWrites.get(message.id) : null;
-      if (!pending || pending.socket !== websocket) return;
-      clearTimeout(pending.timeout);
-      pendingStorageWrites.delete(message.id);
-      if (Number.isSafeInteger(message.revision) && message.revision >= 0) {
-        storageRevision = Math.max(storageRevision, message.revision);
-      }
-      pending.resolve();
-      return;
-    }
-
-    if (message.type === "agent:pong") return;
-    if (message.type === "storage:request_snapshot") {
-      sendA10s(websocket, {
-        type: "storage:snapshot",
-        revision: storageRevision,
-        state: authSnapshot || { version: 1, creds: null, keys: {} }
-      });
-      return;
-    }
-
-    sendA10s(websocket, { type: "error", code: "unknown_message_type" });
+    sendJson(response, 404, { ok: false, error: "not_found" });
   });
-
-  websocket.on("close", () => {
-    clearTimeout(authTimeout);
-    rejectStorageWrites(websocket, "a10s_disconnected");
-    if (activeA10sSocket === websocket) activeA10sSocket = null;
-    console.log("[Nina] A10s desconectado.");
-  });
-
-  websocket.on("error", () => {
-    rejectStorageWrites(websocket, "a10s_socket_error");
-    console.error("[Nina] Erro na conexão WebSocket do A10s.");
-  });
-});
-
-server.listen(PORT, HOST, () => {
-  console.log("[Nina] Servidor ativo em " + HOST + ":" + PORT);
-  console.log("[Nina] Health check: " + PUBLIC_BASE_URL + "/health");
-  console.log("[Nina] WebSocket do A10s: wss://nina-bot.hostless.app/a10s");
-});
+}

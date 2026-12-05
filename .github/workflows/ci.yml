@@ -12,6 +12,20 @@ permissions:
 jobs:
   syntax-and-smoke:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: nina
+          POSTGRES_PASSWORD: nina-ci-password
+          POSTGRES_DB: nina_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nina -d nina_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -21,11 +35,15 @@ jobs:
         run: npm install --no-audit --no-fund
       - name: Check JavaScript syntax
         run: npm run check
-      - name: Smoke test HTTP and A10s authentication
-        shell: bash
+      - name: Smoke test HTTP and PostgreSQL
+        env:
+          DATABASE_URL: postgresql://nina:nina-ci-password@localhost:5432/nina_test
+          PAIRING_ACCESS_TOKEN: ci-pairing-token-that-is-long-enough
+          PORT: 3187
+          NINA_BOT_DISABLE_WHATSAPP: "1"
         run: |
           set -euo pipefail
-          A10S_TOKEN=ci-a10s-token PORT=3187 node src/server.js > /tmp/nina-server.log 2>&1 &
+          npm start > /tmp/nina-server.log 2>&1 &
           SERVER_PID=$!
           trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
           for attempt in $(seq 1 30); do
@@ -33,30 +51,8 @@ jobs:
             sleep 1
           done
           grep -q '"ok":true' /tmp/nina-health.json
-          ROOT_STATUS=$(curl --silent --output /tmp/nina-root.json --write-out '%{http_code}' http://127.0.0.1:3187/)
-          test "$ROOT_STATUS" = "404"
-          grep -q '"error":"not_found"' /tmp/nina-root.json
-          node --input-type=module <<'NODE'
-          import assert from "node:assert/strict";
-          import WebSocket from "ws";
-          const socket = new WebSocket("ws://127.0.0.1:3187/a10s");
-          const next = () => new Promise((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error("message timeout")), 5000);
-            socket.once("message", data => { clearTimeout(timer); resolve(JSON.parse(data.toString())); });
-            socket.once("error", reject);
-          });
-          await new Promise((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
-          socket.send(JSON.stringify({ type: "auth", token: "ci-a10s-token", client: "a10s-auth-local-zap", protocol: 1 }));
-          assert.deepEqual(await next(), { type: "auth:ok" });
-          socket.send(JSON.stringify({ type: "storage:snapshot", revision: 0, state: { version: 1, creds: null, keys: {} } }));
-          const patch = await next();
-          assert.equal(patch.type, "storage:patch");
-          assert.ok(Array.isArray(patch.changes));
-          assert.ok(patch.changes.some(change => change.scope === "creds" && change.op === "set"));
-          socket.send(JSON.stringify({ type: "storage:ack", id: patch.id, revision: patch.revision }));
-          const ready = await next();
-          assert.equal(ready.type, "storage:ready");
-          assert.equal(typeof ready.revision, "number");
-          socket.close();
-          console.log("A10s authentication and initial snapshot smoke test passed.");
-          NODE
+          grep -q '"database":"connected"' /tmp/nina-health.json
+          curl --silent --fail http://127.0.0.1:3187/ | grep -q 'Conectar à Nina Bot'
+          STATUS=$(curl --silent --output /tmp/nina-auth.json --write-out '%{http_code}' -X POST http://127.0.0.1:3187/api/pairing/request -H 'content-type: application/json' -d '{"phoneNumber":"5511999999999"}')
+          test "$STATUS" = "401"
+          grep -q '"error":"unauthorized"' /tmp/nina-auth.json

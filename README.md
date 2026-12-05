@@ -1,64 +1,60 @@
 # Nina Bot
 
-Servidor da Nina Bot executado no Hostless. O Baileys roda no servidor; o A10s funciona somente como armazenamento persistente das credenciais e keys.
+Bot WhatsApp com Baileys, servidor HTTP e persistência de autenticação no PostgreSQL gerenciado pelo Hostless.
 
-## Dependências
+## Requisitos
 
-O Hostless deve instalar automaticamente as dependências declaradas no `package.json` durante o deploy:
+- Node.js 20 ou superior
+- PostgreSQL 17
+- Uma variável `DATABASE_URL`
+- Uma variável `PAIRING_ACCESS_TOKEN` com pelo menos 24 caracteres
 
-- `@whiskeysockets/baileys@7.0.0-rc14`
-- `pino`
-- `ws`
+## Variáveis do Hostless
 
-Inicialização:
+Configure no serviço da Nina Bot:
 
-```bash
-npm install
-npm start
-```
+- `DATABASE_URL`: URL de conexão fornecida pelo serviço PostgreSQL `nina-db`.
+- `PAIRING_ACCESS_TOKEN`: segredo longo e aleatório usado somente para proteger o pareamento pelo navegador.
+- `PORT`: porta HTTP, normalmente `8000`.
+- `LOG_LEVEL`: nível do Pino; padrão `silent`.
 
-Requer Node.js 20 ou superior.
+Não coloque credenciais no GitHub, no código ou em URLs públicas.
 
-## Variáveis de ambiente
+## Arquitetura
 
-Configure no Hostless:
+- `src/index.js`: inicialização e encerramento.
+- `src/server.js`: HTTP, health check e página de pareamento.
+- `src/bot.js`: conexão Baileys, reconexão e comandos.
+- `src/auth-state.js`: integração do estado de autenticação Baileys.
+- `src/database.js`: pool PostgreSQL e persistência.
 
-- `A10S_TOKEN`: segredo compartilhado com o agente A10s.
-- `PORT`: porta interna do servidor. No Hostless, use `8000` (ou a variável `PORT` fornecida pela plataforma).
-- `LOG_LEVEL`: nível de log do Pino. O padrão é `silent`.
+O PostgreSQL mantém uma linha para as credenciais e linhas individuais para as chaves do Baileys. As atualizações de cada lote de chaves são gravadas em uma transação. O pool usa no máximo duas conexões e não mantém conexões ociosas por longos períodos.
 
-Não coloque tokens no código, no GitHub ou em URLs.
+A estrutura `nina_auth_state` é criada automaticamente na primeira inicialização. Não é necessário executar SQL manualmente.
 
-## Arquitetura e armazenamento
+O serviço do bot e o banco devem permanecer separados. O bot não depende do A10s nem de um agente WebSocket para persistir a sessão.
 
-1. O A10s inicia uma conexão WebSocket de saída para `wss://nina-bot.hostless.app/a10s`.
-2. O agente autentica usando a mensagem `auth` com o token compartilhado.
-3. A Nina responde `auth:ok`; o A10s envia `storage:snapshot` com as credenciais e keys.
-4. A Nina restaura o estado em RAM e inicializa o Baileys.
-5. Alterações de credenciais e keys são enviadas como `storage:patch`; o A10s grava localmente e confirma com `storage:ack`.
-6. Se o A10s reconectar enquanto a Nina continua ativa, o servidor compara os estados e envia as diferenças.
+## Pareamento pelo navegador
 
-O Hostless não grava credenciais, keys, arquivos de sessão ou banco de dados em disco. O estado ativo da Nina existe somente na RAM do processo. O A10s mantém a cópia persistente local em `data/auth-state.json`.
-
-Se o processo Hostless reiniciar, a Nina recupera o estado do A10s quando a conexão WebSocket voltar.
-
-## Pareamento
-
-Não existe painel web. Se for necessário parear uma sessão nova, o endpoint `POST /api/pairing/request` continua disponível e exige o mesmo `A10S_TOKEN` no cabeçalho `Authorization: Bearer ...`. O próprio Baileys no Hostless gera o código; o A10s não executa Baileys nem comandos.
-
-## Comandos
-
-- `.ping`: responde `Pong! 🩷` no chat em que o comando foi recebido.
+Acesse a URL pública do serviço. Informe o `PAIRING_ACCESS_TOKEN` e o número com código do país e DDD. O token fica somente na memória da página e é enviado no cabeçalho Authorization. O código retornado deve ser inserido na tela de dispositivos conectados do WhatsApp.
 
 ## Rotas
 
-- `GET /health`: estado do servidor e conexão A10s.
-- `POST /api/pairing/request`: solicita código de pareamento.
-- `/a10s`: WebSocket do agente local.
+- `GET /`: painel de pareamento.
+- `GET /health`: estado HTTP, PostgreSQL e conexão WhatsApp.
+- `POST /api/pairing/request`: solicita o código de pareamento.
 
-## Segurança
+## Comandos iniciais
 
-- Use WSS fora de ambientes locais.
-- O mesmo `A10S_TOKEN` autentica a conexão do A10s e o endpoint de pareamento.
-- Nunca registre tokens, credenciais ou conteúdo das keys nos logs.
-- Não habilite persistência em disco no Hostless.
+- `.ping`: responde `Pong! 🩷`.
+
+## Desenvolvimento
+
+```bash
+npm install
+cp .env.example .env
+npm run check
+npm start
+```
+
+Para executar o teste HTTP sem iniciar uma conexão WhatsApp, defina `NINA_BOT_DISABLE_WHATSAPP=1`. Essa variável é destinada aos testes, não à implantação normal.
